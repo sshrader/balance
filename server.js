@@ -43,7 +43,90 @@ async function checkPassword(pw, stored) {
   return crypto.timingSafeEqual(key, expected);
 }
 
-function createApp({ pool, secret, rpcUrl }) {
+
+/* ---------- market data and news (fetched once, cached, shared by all visitors) ---------- */
+function cached(ttlMs, fn) {
+  let value = null, at = 0, inflight = null;
+  return async () => {
+    if (value && Date.now() - at < ttlMs) return value;
+    if (inflight) return inflight;
+    inflight = (async () => {
+      try { value = await fn(); at = Date.now(); return value; }
+      catch (e) { if (value) return value; throw e; } // serve stale data if the source is down
+      finally { inflight = null; }
+    })();
+    return inflight;
+  };
+}
+async function getJson(url, headers = {}) {
+  const r = await fetch(url, { headers: { Accept: "application/json", "User-Agent": "balance-dashboard", ...headers }, signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) throw new Error(`${new URL(url).host} ${r.status}`);
+  return r.json();
+}
+// Pegged or wrapped coins make a dull heatmap, so they are left out.
+const SKIP = new Set(["usdt", "usdc", "dai", "usde", "fdusd", "tusd", "usds", "pyusd", "usdd", "usdg", "usd1", "busd", "frax", "susde",
+  "steth", "wsteth", "weth", "wbtc", "weeth", "cbbtc", "wbeth", "usdt0", "bsc-usd", "buidl", "usdtb", "susds", "rlusd", "usdf", "xaut", "paxg"]);
+
+function makeMarket(cgKey) {
+  const cg = cgKey ? { "x-cg-demo-api-key": cgKey } : {};
+  return cached(60_000, async () => {
+    const [g, list, fng] = await Promise.all([
+      getJson("https://api.coingecko.com/api/v3/global", cg),
+      getJson("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=60&page=1&price_change_percentage=24h", cg),
+      getJson("https://api.alternative.me/fng/?limit=2").catch(() => null),
+    ]);
+    const d = g.data, f = fng && fng.data;
+    return {
+      global: {
+        marketCap: d.total_market_cap.usd, change24h: d.market_cap_change_percentage_24h_usd,
+        btcDom: d.market_cap_percentage.btc, ethDom: d.market_cap_percentage.eth, coins: d.active_cryptocurrencies,
+      },
+      coins: list.filter((c) => !SKIP.has(String(c.symbol).toLowerCase())).slice(0, 40).map((c) => ({
+        id: c.id, symbol: String(c.symbol).toUpperCase(), name: c.name, price: c.current_price, cap: c.market_cap,
+        change: c.price_change_percentage_24h_in_currency ?? c.price_change_percentage_24h ?? 0,
+      })),
+      fng: f && f[0] ? { value: Number(f[0].value), label: f[0].value_classification, prev: f[1] ? Number(f[1].value) : null } : null,
+      updated: new Date().toISOString(),
+    };
+  });
+}
+
+const FEEDS = [
+  ["CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"],
+  ["Cointelegraph", "https://cointelegraph.com/rss"],
+  ["Decrypt", "https://decrypt.co/feed"],
+];
+const decodeEntities = (t) => t.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+  .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const cleanText = (t) => decodeEntities(String(t).replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+// Headlines and links only. Article text is never copied.
+function parseRss(xml, source) {
+  const out = [];
+  for (const block of String(xml).match(/<item[\s>][\s\S]*?<\/item>/gi) || []) {
+    const get = (tag) => { const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, "i")); return m ? cleanText(m[1]) : ""; };
+    const title = get("title"), link = get("link"), time = Date.parse(get("pubDate") || get("dc:date")) / 1000;
+    if (title && /^https?:\/\//i.test(link)) out.push({ title: title.slice(0, 220), link, source, time: Number.isFinite(time) ? time : 0 });
+  }
+  return out;
+}
+function makeNews() {
+  return cached(300_000, async () => {
+    const res = await Promise.allSettled(FEEDS.map(async ([name, url]) => {
+      const r = await fetch(url, { headers: { "User-Agent": "balance-dashboard" }, signal: AbortSignal.timeout(10_000) });
+      if (!r.ok) throw new Error(name + " " + r.status);
+      return parseRss(await r.text(), name);
+    }));
+    const seen = new Set(), items = [];
+    for (const r of res) if (r.status === "fulfilled") for (const it of r.value) {
+      const k = it.title.toLowerCase(); if (!seen.has(k)) { seen.add(k); items.push(it); }
+    }
+    if (!items.length) throw new Error("No news feeds reachable");
+    items.sort((a, b) => b.time - a.time);
+    return { items: items.slice(0, 45), updated: new Date().toISOString() };
+  });
+}
+
+function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.COINGECKO_API_KEY), getNews = makeNews() }) {
   const app = express();
   const limit = makeLimiter();
   const isProd = process.env.NODE_ENV === "production";
@@ -183,6 +266,14 @@ function createApp({ pool, secret, rpcUrl }) {
     res.json(await up.json());
   }));
 
+  /* ----- market overview and news (cached server side) ----- */
+  const feed = (fn, name) => wrap(async (req, res) => {
+    if (!limit(name + ":" + req.ip, 120, 60_000)) return res.status(429).json({ error: "Too many requests." });
+    try { res.json(await fn()); } catch (e) { console.error(name, e.message); res.status(502).json({ error: "Could not load " + name + " right now." }); }
+  });
+  app.get("/api/market", feed(getMarket, "market"));
+  app.get("/api/news", feed(getNews, "news"));
+
   app.get("/health", (req, res) => res.json({ ok: true }));
   app.use(express.static(path.join(__dirname, "public")));
   return app;
@@ -215,4 +306,4 @@ if (require.main === module) {
   }).catch((e) => { console.error("Database setup failed:", e.message); process.exit(1); });
 }
 
-module.exports = { createApp, initDb };
+module.exports = { createApp, initDb, parseRss };

@@ -21,8 +21,17 @@
   </div>
 </header>
 
-<main class="wrap">
+<div class="ticker" id="ticker" aria-label="Market snapshot"></div>
+
+<div class="shell wrap">
+<nav class="side" aria-label="Sections">
+  <a href="#portfolio" id="nav-portfolio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>Portfolio</a>
+  <a href="#markets" id="nav-markets"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></svg>Markets</a>
+  <a href="#news" id="nav-news"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h13a2 2 0 0 1 2 2v12H6a2 2 0 0 1-2-2z"/><path d="M8 9h7M8 13h7M8 17h4"/></svg>News</a>
+</nav>
+<main>
   <div id="status" role="status"></div>
+  <div id="view-portfolio">
 
   <section class="hero" id="w-chart" aria-label="Live chart">
     <div class="hero-top">
@@ -63,8 +72,29 @@
     <section id="w-activity"><div class="sec-head"><h2>Recent activity</h2></div><div id="activity-body"></div></section>
   </div>
 
+  </div>
+
+  <div id="view-markets" hidden>
+    <div class="strip" id="m-strip"></div>
+    <section class="rule">
+      <div class="sec-head"><h2>Heatmap</h2><span class="muted" id="m-sub"></span></div>
+      <div id="m-heat" class="heat"></div>
+    </section>
+    <div class="cols rule" style="margin-top:34px;padding-top:20px">
+      <section><div class="sec-head"><h2>Top gainers</h2></div><div id="m-gain"></div></section>
+      <section><div class="sec-head"><h2>Top losers</h2></div><div id="m-lose"></div></section>
+    </div>
+  </div>
+
+  <div id="view-news" hidden>
+    <div class="sec-head" style="margin-top:6px"><h2>Headlines</h2><div class="seg" id="news-filter" role="group" aria-label="News source"></div></div>
+    <div id="news-body"></div>
+    <p class="muted" style="font-size:12.5px">Headlines link to the original publishers. Sources: CoinDesk, Cointelegraph, Decrypt.</p>
+  </div>
+
   <footer>Balance only reads public blockchain data. It never asks for a seed phrase or a private key, and it never signs anything.</footer>
 </main>
+</div>
 
 <dialog id="adddlg">
   <form id="add-form" method="dialog">

@@ -12,6 +12,7 @@ const KNOWN = {
   "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263": ["BONK", null],
   "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN": ["JUP", null]
 };
+const WSOL = "So11111111111111111111111111111111111111112";
 const REFRESH_MS = 60000, TICK_MS = 10000, MAX_WALLETS = 25;
 const MAX_SIGS = 2000, HIST_DAYS = 330, HIST_STALE_MS = 600000;
 const BASE58_RE = /[1-9A-HJ-NP-Za-km-z]{32,44}/;
@@ -86,6 +87,7 @@ function totals(addrs) {
     if (!d || d.error) { failed++; continue; }
     sol += d.sol;
     for (const t of d.tokens) {
+      if (t.mint === WSOL) { sol += t.amt; continue; } // wrapped SOL is SOL
       tokens[t.mint] = (tokens[t.mint] || 0) + t.amt;
       const k = KNOWN[t.mint]; if (k && k[1] != null) st += t.amt * k[1];
     }
@@ -296,7 +298,7 @@ function renderAuth() {
 /* ---------- live candlestick chart ---------- */
 let tf = store.get("tf", "5m"); if (!TF[tf]) tf = "5m";
 let mode = store.get("mode", "price");           // "price" | "portfolio"
-let chart = null, series = null, raw = [], last = null;
+let chart = null, series = null, area = null, raw = [], last = null;
 
 const portfolioOn = () => mode === "portfolio" && S.wallets.length > 0 && haveTotals();
 function histAt(h, t) {
@@ -358,8 +360,11 @@ function initChart() {
   series = chart.addCandlestickSeries({
     upColor: v("--gain"), downColor: v("--loss"), borderVisible: false, wickUpColor: v("--gain"), wickDownColor: v("--loss")
   });
+  area = chart.addAreaSeries({ lineWidth: 2, priceLineVisible: true, lastValueVisible: true, crosshairMarkerVisible: true });
+  applyChartTheme();
   loadCandles();
 }
+function plot(c) { if (portfolioOn()) area.update({ time: c.time, value: c.close }); else series.update(c); }
 
 function updateNote() {
   const note = $("#c-note");
@@ -371,13 +376,18 @@ function updateNote() {
   const c = getCombined();
   if (!c) { note.textContent = S.histProgress || "Rebuilding your balance history from your transactions…"; return; }
   const first = c.points.length ? ` (earliest ${new Date(c.points[0].t * 1000).toLocaleDateString()})` : "";
-  note.textContent = `Your actual SOL, USDC and USDT balances${addrs.length > 1 ? " across " + addrs.length + " wallets" : ""}, rebuilt from ${c.count} transactions${first} and valued at each past SOL price${c.truncated ? " (older history cut off)" : ""}. Staked SOL and other tokens are not included. Ticks every 10 seconds.`;
+  note.textContent = `Your actual SOL, USDC and USDT balances${addrs.length > 1 ? " across " + addrs.length + " wallets" : ""}, rebuilt from ${c.count} transactions${first} and valued at each past SOL price${c.truncated ? " (older history cut off)" : ""}. Wrapped SOL counts as SOL. Staked SOL and other tokens are not included, so swapping into them shows as a drop. Ticks every 10 seconds.`;
 }
 function applyMode() {
   [...$("#modes").children].forEach(c => c.className = c.dataset.m === mode ? "on" : "");
   $("#c-title").textContent = portfolioOn() ? (scopeAddrs().length > 1 ? "Portfolio value across all wallets" : "Portfolio value") : "SOL price";
   updateNote();
-  if (series && raw.length) { series.setData(waitingHist() ? [] : raw.map(tr)); chart.timeScale().fitContent(); }
+  if (series && raw.length) {
+    const rows = waitingHist() ? [] : raw.map(tr), line = portfolioOn();
+    series.setData(line ? [] : rows);
+    area.setData(line ? rows.map(r => ({ time: r.time, value: r.close })) : []);
+    chart.timeScale().fitContent();
+  }
   paintChartHeader();
 }
 
@@ -420,23 +430,23 @@ async function tick() {
     const p = parseFloat((await r.json()).price);
     if (!isFinite(p)) return;
     S.price = { usd: p, change: S.price ? S.price.change : null, source: "Coinbase live" };
-    renderLive();
+    renderLive(); renderTicker();
     if (series && last) {
       const g = TF[tf], bucket = Math.floor(Date.now() / 1000 / g) * g;
       if (bucket === last.time) { last = { ...last, high: Math.max(last.high, p), low: Math.min(last.low, p), close: p }; raw[raw.length - 1] = last; }
       else {
-        for (let t = last.time + g; t < bucket; t += g) { const f = { time: t, open: last.close, high: last.close, low: last.close, close: last.close }; raw.push(f); last = f; if (!waitingHist()) series.update(tr(f)); }
+        for (let t = last.time + g; t < bucket; t += g) { const f = { time: t, open: last.close, high: last.close, low: last.close, close: last.close }; raw.push(f); last = f; if (!waitingHist()) plot(tr(f)); }
         last = { time: bucket, open: last.close, high: Math.max(last.close, p), low: Math.min(last.close, p), close: p }; raw.push(last);
       }
-      if (!waitingHist()) series.update(tr(last));
+      if (!waitingHist()) plot(tr(last));
       paintChartHeader();
     } else if (!series) $("#c-price").textContent = usd(p);
   } catch { /* keep the last value; the next tick retries */ }
 }
 
 /* ---------- balance history from transactions ---------- */
-const loadCache = a => { try { return JSON.parse(localStorage.getItem("hist:" + a) || "{}"); } catch { return {}; } };
-const saveCache = (a, c) => { try { localStorage.setItem("hist:" + a, JSON.stringify(c)); } catch { } };
+const loadCache = a => { try { return JSON.parse(localStorage.getItem("hist2:" + a) || "{}"); } catch { return {}; } };
+const saveCache = (a, c) => { try { localStorage.setItem("hist2:" + a, JSON.stringify(c)); } catch { } };
 
 async function fetchTx(sig, addr) {
   const tx = await rpcRetry("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
@@ -445,7 +455,7 @@ async function fetchTx(sig, addr) {
   const i = keys.indexOf(addr); if (i < 0) return null;
   const sum = list => {
     const o = {};
-    for (const b of list || []) if (b.owner === addr && KNOWN[b.mint] && KNOWN[b.mint][1] != null) o[b.mint] = (o[b.mint] || 0) + (b.uiTokenAmount.uiAmount || 0);
+    for (const b of list || []) if (b.owner === addr && (b.mint === WSOL || (KNOWN[b.mint] && KNOWN[b.mint][1] != null))) o[b.mint] = (o[b.mint] || 0) + (b.uiTokenAmount.uiAmount || 0);
     return o;
   };
   const pre = sum(tx.meta.preTokenBalances), post = sum(tx.meta.postTokenBalances);
@@ -473,10 +483,10 @@ async function buildHistory(addr, n, total) {
     const evs = sigs.map(s => cache[s.signature]).filter(e => e && e.t).sort((a, b) => a.sl - b.sl);
     if (!evs.length) { S.hist[addr] = { init: { sol: 0, st: 0 }, points: [], count: 0, truncated: false }; }
     else {
-      const val = tok => Object.entries(tok).reduce((t, [m, a]) => t + a * KNOWN[m][1], 0);
+      const val = tok => Object.entries(tok).reduce((t, [m, a]) => m === WSOL ? t : t + a * KNOWN[m][1], 0);
       const tokState = { ...evs[0].tq };
-      const init = { sol: evs[0].so, st: val(tokState) };
-      const points = evs.map(e => { Object.assign(tokState, e.tp); return { t: e.t, sol: e.sp, st: val(tokState) }; });
+      const init = { sol: evs[0].so + (tokState[WSOL] || 0), st: val(tokState) };
+      const points = evs.map(e => { Object.assign(tokState, e.tp); return { t: e.t, sol: e.sp + (tokState[WSOL] || 0), st: val(tokState) }; });
       S.hist[addr] = { init, points, count: evs.length, truncated: sigs.length >= MAX_SIGS };
     }
     S.histTime[addr] = Date.now(); delete S.histErr[addr];
@@ -546,6 +556,8 @@ function applyChartTheme() {
     rightPriceScale: { borderColor: v("--line") }, timeScale: { borderColor: v("--line") }
   });
   series.applyOptions({ upColor: v("--gain"), downColor: v("--loss"), wickUpColor: v("--gain"), wickDownColor: v("--loss") });
+  const acc = v("--accent"), rgba = a => { const n = parseInt(acc.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+  if (area && /^#[0-9a-f]{6}$/i.test(acc)) area.applyOptions({ lineColor: acc, topColor: rgba(0.28), bottomColor: rgba(0) });
 }
 function applyTheme(t) {
   const root = document.documentElement;
@@ -632,11 +644,102 @@ function scopeChanged() {
   renderScope(); renderAll(); applyMode(); loadActivity(); ensureHistory();
 }
 
+/* ---------- markets, ticker, news, sections ---------- */
+const fmtBig = n => n >= 1e12 ? "$" + (n / 1e12).toFixed(2) + "T" : n >= 1e9 ? "$" + (n / 1e9).toFixed(1) + "B" : "$" + (n / 1e6).toFixed(0) + "M";
+const fmtPrice = n => n >= 1000 ? "$" + n.toLocaleString("en-US", { maximumFractionDigits: 0 }) : n >= 1 ? "$" + n.toFixed(2) : "$" + Number(n.toPrecision(3));
+const sgn = n => (n >= 0 ? "+" : "-") + Math.abs(n).toFixed(2) + "%";
+const chgCls = n => n >= 0 ? "gain" : "loss";
+const fngColor = v => v < 25 ? "var(--loss)" : v < 45 ? "#e0914b" : v < 56 ? "var(--muted)" : v < 75 ? "#8fcf6a" : "var(--gain)";
+S.market = null; S.news = null; S.newsSource = "All";
+
+async function loadMarket() {
+  try { S.market = await api("/market"); S.marketErr = ""; }
+  catch (e) { S.marketErr = e.message; }
+  renderTicker(); renderMarkets();
+}
+async function loadNews() {
+  try { S.news = await api("/news"); S.newsErr = ""; }
+  catch (e) { S.newsErr = e.message; }
+  renderNews();
+}
+function coin(sym) { return S.market?.coins.find(c => c.symbol === sym); }
+
+function renderTicker() {
+  const el = $("#ticker"), m = S.market;
+  if (!m) { el.innerHTML = `<div class="tk-row"><span class="muted">${S.marketErr ? "Market data unavailable right now." : "Loading market data…"}</span></div>`; return; }
+  const g = m.global, pill = c => `<span class="${chgCls(c)}">${sgn(c)}</span>`;
+  const px = sym => { const c = coin(sym); return c ? `<span><span class="k2">${sym}</span><b>${fmtPrice(sym === "SOL" && S.price ? S.price.usd : c.price)}</b> ${pill(c.change)}</span>` : ""; };
+  el.innerHTML = `<div class="tk-row">
+    <span><span class="k2">Market cap</span><b>${fmtBig(g.marketCap)}</b> ${pill(g.change24h)}</span>
+    <span><span class="k2">BTC dominance</span><b>${g.btcDom.toFixed(1)}%</b></span>
+    ${m.fng ? `<span><span class="k2">Fear and greed</span><b style="color:${fngColor(m.fng.value)}">${m.fng.value} ${esc(m.fng.label)}</b></span>` : ""}
+    ${px("BTC")}${px("ETH")}${px("SOL")}</div>`;
+}
+
+function renderMarkets() {
+  const m = S.market, strip = $("#m-strip"), heat = $("#m-heat");
+  if (!m) {
+    const msg = S.marketErr ? `<div class="sub loss">Could not load market data. It will retry in a minute.</div>` : SKEL;
+    strip.innerHTML = `<div>${msg}</div><div></div><div></div>`; heat.innerHTML = ""; $("#m-gain").innerHTML = ""; $("#m-lose").innerHTML = ""; return;
+  }
+  const g = m.global, coins = m.coins, up = coins.filter(c => c.change >= 0).length;
+  const alt = Math.max(0, 100 - g.btcDom - g.ethDom), dom = (name, v) => `<div class="dom"><span>${name}</span><div class="bar"><i style="width:${v}%"></i></div><span class="muted">${v.toFixed(1)}%</span></div>`;
+  const f = m.fng;
+  strip.innerHTML = `
+    <div><div class="k">Fear and greed</div>${f ? `<div class="fig" style="color:${fngColor(f.value)}">${f.value}</div>
+      <div class="gauge" role="img" aria-label="Fear and greed ${f.value} out of 100"><i style="left:${f.value}%"></i></div>
+      <div class="sub" style="margin-top:0">${esc(f.label)}${f.prev != null ? `, was ${f.prev} yesterday` : ""}</div>` : '<div class="sub">Not available right now.</div>'}</div>
+    <div><div class="k">Share of total market cap</div>${dom("BTC", g.btcDom)}${dom("ETH", g.ethDom)}${dom("Others", alt)}
+      <div class="sub">Total ${fmtBig(g.marketCap)}, <span class="${chgCls(g.change24h)}">${sgn(g.change24h)}</span> in 24 hours</div></div>
+    <div><div class="k">Breadth, top ${coins.length} coins</div><div class="fig">${Math.round(up / coins.length * 100)}%</div>
+      <div class="mix" role="img" aria-label="${up} up, ${coins.length - up} down"><i style="width:${up / coins.length * 100}%;background:var(--gain)"></i><i style="width:${(coins.length - up) / coins.length * 100}%;background:var(--loss)"></i></div>
+      <div class="sub" style="margin-top:0"><span class="gain">${up} up</span>, <span class="loss">${coins.length - up} down</span> in 24 hours</div></div>`;
+  $("#m-sub").textContent = `Sized by market cap, colored by 24 hour change. Updated ${new Date(m.updated).toLocaleTimeString()}.`;
+  heat.innerHTML = coins.map((c, i) => {
+    const pct = Math.min(62, 9 + Math.abs(c.change) * 9), cls = i < 2 ? "t4" : i < 10 ? "t2" : "";
+    return `<div class="tile ${cls}" style="background:color-mix(in srgb,var(${c.change >= 0 ? "--gain" : "--loss"}) ${pct}%,var(--panel))" title="${esc(c.name)}, ${fmtPrice(c.price)}, market cap ${fmtBig(c.cap)}">
+      <b>${esc(c.symbol)}</b><div><span class="pct">${sgn(c.change)}</span>${i < 10 ? `<br><small>${fmtPrice(c.price)}</small>` : ""}</div></div>`;
+  }).join("");
+  const sorted = coins.slice().sort((a, b) => b.change - a.change);
+  const row = c => `<div class="row hrow mv"><div class="who"><div class="nm">${esc(c.symbol)}</div><div class="addr">${esc(c.name)}</div></div>
+    <div class="amt"><div class="usd">${fmtPrice(c.price)}</div><div class="sol ${chgCls(c.change)}">${sgn(c.change)}</div></div></div>`;
+  $("#m-gain").innerHTML = sorted.slice(0, 5).map(row).join("");
+  $("#m-lose").innerHTML = sorted.slice(-5).reverse().map(row).join("");
+}
+
+function renderNews() {
+  const el = $("#news-body"), f = $("#news-filter");
+  if (!S.news) { el.innerHTML = S.newsErr ? `<div class="empty"><p class="loss">${esc(S.newsErr)} Try again in a few minutes.</p></div>` : SKEL; return; }
+  const sources = ["All", ...new Set(S.news.items.map(i => i.source))];
+  if (f.children.length !== sources.length) {
+    f.innerHTML = sources.map(n => `<button type="button" data-src="${esc(n)}">${esc(n)}</button>`).join("");
+  }
+  [...f.children].forEach(b => b.className = b.dataset.src === S.newsSource ? "on" : "");
+  const items = S.news.items.filter(i => S.newsSource === "All" || i.source === S.newsSource);
+  el.innerHTML = items.map(i => `<div class="nrow"><a class="title" href="${esc(i.link)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>
+    <span class="meta">${esc(i.source)}${i.time ? ", " + ago(i.time) : ""}</span></div>`).join("") || '<div class="empty"><p>No headlines from this source right now.</p></div>';
+}
+
+/* sections, switched by the address hash */
+const VIEWS = ["portfolio", "markets", "news"];
+function route() {
+  const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "portfolio";
+  VIEWS.forEach(n => {
+    $("#view-" + n).hidden = n !== v;
+    const a = $("#nav-" + n); if (n === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  if (v === "news" && (!S.news || Date.now() - (S.newsAt || 0) > 300000)) { S.newsAt = Date.now(); loadNews(); }
+  if (v === "portfolio" && chart) chart.timeScale().fitContent();
+}
+
 /* ---------- boot ---------- */
 async function init() {
   wireUi(); initChart(); applyTheme(store.get("theme", "")); tick(); setInterval(tick, TICK_MS);
   try { S.user = await api("/me"); } catch { S.user = null; }
   try { await loadWallets(); } catch (e) { setStatus("Could not load your wallet list: " + e.message, true); }
   renderAuth(); renderScope(); renderAll(); applyMode(); start();
+  $("#news-filter").addEventListener("click", e => { const b = e.target.closest("button[data-src]"); if (b) { S.newsSource = b.dataset.src; renderNews(); } });
+  addEventListener("hashchange", route); route();
+  loadMarket(); setInterval(loadMarket, 60000);
 }
 init();
