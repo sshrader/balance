@@ -20,7 +20,7 @@ Multi-wallet Solana portfolio dashboard.
 | `NODE_ENV` | `production` (makes the login cookie HTTPS-only) | yes |
 | `SOLANA_RPC_URL` | your RPC URL from Helius, QuickNode or Alchemy | recommended |
 
-`PORT` is set by Railway. Tables are created automatically on first start.
+`railway.json` in this repo sets the start command and the `/health` check automatically. `PORT` is set by Railway. Tables are created automatically on first start.
 
 4. **Settings, Networking, Generate Domain** to get your public URL.
 
