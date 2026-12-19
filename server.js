@@ -1,0 +1,218 @@
+"use strict";
+const express = require("express");
+const crypto = require("crypto");
+const path = require("path");
+const { promisify } = require("util");
+const { Pool } = require("pg");
+
+const scrypt = promisify(crypto.scrypt);
+const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const USERNAME = /^[a-z0-9_]{3,24}$/;
+const MAX_WALLETS = 25;
+const SESSION_DAYS = 30;
+// The RPC proxy only forwards read calls the dashboard needs, so it cannot be used as an open relay.
+const ALLOWED_RPC = new Set(["getBalance", "getTokenAccountsByOwner", "getSignaturesForAddress", "getTransaction"]);
+
+/* ---------- small helpers ---------- */
+function makeLimiter() {
+  const buckets = new Map();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of buckets) if (v.reset < now) buckets.delete(k);
+  }, 60_000).unref();
+  // returns true when the call is allowed
+  return (key, max, windowMs) => {
+    const now = Date.now();
+    let b = buckets.get(key);
+    if (!b || b.reset < now) { b = { count: 0, reset: now + windowMs }; buckets.set(key, b); }
+    b.count++;
+    return b.count <= max;
+  };
+}
+
+async function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  const key = await scrypt(pw, salt, 64);
+  return `scrypt$${salt.toString("hex")}$${key.toString("hex")}`;
+}
+async function checkPassword(pw, stored) {
+  const [alg, saltHex, keyHex] = String(stored).split("$");
+  if (alg !== "scrypt") return false;
+  const expected = Buffer.from(keyHex, "hex");
+  const key = await scrypt(pw, Buffer.from(saltHex, "hex"), expected.length);
+  return crypto.timingSafeEqual(key, expected);
+}
+
+function createApp({ pool, secret, rpcUrl }) {
+  const app = express();
+  const limit = makeLimiter();
+  const isProd = process.env.NODE_ENV === "production";
+  app.set("trust proxy", 1); // Railway terminates TLS in front of the app
+  app.disable("x-powered-by");
+
+  /* ----- sessions: signed, httpOnly cookie ----- */
+  const sign = (data) => crypto.createHmac("sha256", secret).update(data).digest("base64url");
+  const makeToken = (uid) => {
+    const body = `${uid}.${Date.now() + SESSION_DAYS * 864e5}`;
+    return `${body}.${sign(body)}`;
+  };
+  const readToken = (tok) => {
+    const parts = String(tok || "").split(".");
+    if (parts.length !== 3) return null;
+    const body = `${parts[0]}.${parts[1]}`;
+    const a = Buffer.from(sign(body)), b = Buffer.from(parts[2]);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    if (Number(parts[1]) < Date.now()) return null;
+    return Number(parts[0]);
+  };
+  const cookies = (req) => Object.fromEntries(String(req.headers.cookie || "").split(";").map((c) => {
+    const i = c.indexOf("="); return i < 0 ? ["", ""] : [c.slice(0, i).trim(), decodeURIComponent(c.slice(i + 1).trim())];
+  }));
+  const setSession = (res, uid) => res.cookie("sid", makeToken(uid), {
+    httpOnly: true, sameSite: "lax", secure: isProd, maxAge: SESSION_DAYS * 864e5, path: "/",
+  });
+
+  /* ----- middleware ----- */
+  app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Content-Security-Policy",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+      "connect-src 'self' https://api.coingecko.com https://api.coinbase.com https://api.exchange.coinbase.com; " +
+      "frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    next();
+  });
+  app.use("/api", express.json({ limit: "100kb" }));
+  app.use("/api", (req, res, next) => {
+    // Cookies are SameSite=Lax; also require JSON on writes so a cross-site form post cannot change anything.
+    if (req.method !== "GET" && !req.is("application/json")) return res.status(415).json({ error: "JSON required." });
+    next();
+  });
+  const requireUser = async (req, res, next) => {
+    const uid = readToken(cookies(req).sid);
+    if (!uid) return res.status(401).json({ error: "Not signed in." });
+    const r = await pool.query("SELECT id, username FROM users WHERE id=$1", [uid]);
+    if (!r.rows[0]) return res.status(401).json({ error: "Not signed in." });
+    req.user = r.rows[0];
+    next();
+  };
+  const wrap = (fn) => (req, res) => fn(req, res).catch((e) => {
+    console.error(e);
+    res.status(500).json({ error: "Server error." });
+  });
+
+  /* ----- accounts ----- */
+  const readCreds = (req) => {
+    const username = String(req.body?.username || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    return { username, password };
+  };
+
+  app.post("/api/register", wrap(async (req, res) => {
+    if (!limit("reg:" + req.ip, 10, 3600_000)) return res.status(429).json({ error: "Too many sign-ups from this network. Try later." });
+    const { username, password } = readCreds(req);
+    if (!USERNAME.test(username)) return res.status(400).json({ error: "Username: 3 to 24 letters, numbers or underscores." });
+    if (password.length < 4 || password.length > 128) return res.status(400).json({ error: "Password must be 4 to 128 characters." });
+    try {
+      const r = await pool.query("INSERT INTO users(username, pw_hash) VALUES($1,$2) RETURNING id", [username, await hashPassword(password)]);
+      setSession(res, r.rows[0].id);
+      res.json({ username });
+    } catch (e) {
+      if (e.code === "23505") return res.status(409).json({ error: "That username is taken." });
+      throw e;
+    }
+  }));
+
+  app.post("/api/login", wrap(async (req, res) => {
+    const { username, password } = readCreds(req);
+    if (!limit("ip:" + req.ip, 40, 900_000) || !limit("user:" + username, 10, 900_000))
+      return res.status(429).json({ error: "Too many attempts. Wait 15 minutes and try again." });
+    const r = await pool.query("SELECT id, pw_hash FROM users WHERE username=$1", [username]);
+    // Always run a hash so response time does not reveal whether the username exists.
+    const ok = r.rows[0] ? await checkPassword(password, r.rows[0].pw_hash) : (await hashPassword(password), false);
+    if (!ok) return res.status(401).json({ error: "Wrong username or password." });
+    setSession(res, r.rows[0].id);
+    res.json({ username });
+  }));
+
+  app.post("/api/logout", (req, res) => { res.clearCookie("sid", { path: "/" }); res.json({ ok: true }); });
+
+  app.get("/api/me", requireUser, (req, res) => res.json({ username: req.user.username }));
+
+  /* ----- saved wallets ----- */
+  const listWallets = async (uid) => (await pool.query(
+    "SELECT address, label FROM wallets WHERE user_id=$1 ORDER BY position, address", [uid])).rows;
+
+  app.get("/api/wallets", requireUser, wrap(async (req, res) => res.json({ wallets: await listWallets(req.user.id) })));
+
+  app.put("/api/wallets", requireUser, wrap(async (req, res) => {
+    const input = Array.isArray(req.body?.wallets) ? req.body.wallets : null;
+    if (!input) return res.status(400).json({ error: "wallets must be a list." });
+    const seen = new Set(), clean = [];
+    for (const w of input) {
+      const address = String(w?.address || "").trim();
+      if (!BASE58.test(address)) return res.status(400).json({ error: `Not a Solana address: ${address.slice(0, 12)}` });
+      if (seen.has(address)) continue;
+      seen.add(address);
+      clean.push({ address, label: String(w?.label || "").trim().slice(0, 40) });
+    }
+    if (clean.length > MAX_WALLETS) return res.status(400).json({ error: `At most ${MAX_WALLETS} wallets.` });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("DELETE FROM wallets WHERE user_id=$1", [req.user.id]);
+      for (let i = 0; i < clean.length; i++)
+        await client.query("INSERT INTO wallets(user_id, address, label, position) VALUES($1,$2,$3,$4)", [req.user.id, clean[i].address, clean[i].label, i]);
+      await client.query("COMMIT");
+    } catch (e) { await client.query("ROLLBACK"); throw e; } finally { client.release(); }
+    res.json({ wallets: await listWallets(req.user.id) });
+  }));
+
+  /* ----- Solana RPC proxy (keeps a paid RPC key off the browser) ----- */
+  app.post("/api/rpc", wrap(async (req, res) => {
+    if (!limit("rpc:" + req.ip, 900, 60_000)) return res.status(429).json({ error: { message: "RPC 429 rate limit" } });
+    const { method, params } = req.body || {};
+    if (!ALLOWED_RPC.has(method) || !Array.isArray(params)) return res.status(400).json({ error: { message: "Method not allowed." } });
+    const up = await fetch(rpcUrl, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: AbortSignal.timeout(20_000),
+    }).catch(() => null);
+    if (!up) return res.status(502).json({ error: { message: "RPC upstream unreachable" } });
+    if (!up.ok) return res.status(up.status).json({ error: { message: `RPC upstream ${up.status}` } });
+    res.json(await up.json());
+  }));
+
+  app.get("/health", (req, res) => res.json({ ok: true }));
+  app.use(express.static(path.join(__dirname, "public")));
+  return app;
+}
+
+async function initDb(pool) {
+  await pool.query(`CREATE TABLE IF NOT EXISTS users(
+    id SERIAL PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    pw_hash TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS wallets(
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    address TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(user_id, address))`);
+}
+
+if (require.main === module) {
+  const { DATABASE_URL, SESSION_SECRET, SOLANA_RPC_URL, PORT = 3000 } = process.env;
+  if (!DATABASE_URL) { console.error("Missing DATABASE_URL. Add a Postgres database in Railway and reference its DATABASE_URL."); process.exit(1); }
+  if (!SESSION_SECRET || SESSION_SECRET.length < 32) { console.error("Missing SESSION_SECRET (use a random string of 32+ characters)."); process.exit(1); }
+  const rpcUrl = SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com";
+  if (!SOLANA_RPC_URL) console.warn("SOLANA_RPC_URL not set: using the public Solana RPC, which is rate limited.");
+  const needsSsl = process.env.PGSSL === "true" || /proxy\.rlwy\.net/.test(DATABASE_URL);
+  const pool = new Pool({ connectionString: DATABASE_URL, ssl: needsSsl ? { rejectUnauthorized: false } : undefined });
+  initDb(pool).then(() => {
+    createApp({ pool, secret: SESSION_SECRET, rpcUrl }).listen(PORT, () => console.log("Listening on " + PORT));
+  }).catch((e) => { console.error("Database setup failed:", e.message); process.exit(1); });
+}
+
+module.exports = { createApp, initDb };
