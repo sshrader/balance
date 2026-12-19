@@ -336,7 +336,7 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
       }
       job.truncated = sigs.length >= MAX_SIGS;
       const have = new Set((await pool.query("SELECT signature FROM tx_cache WHERE address=$1", [addr])).rows.map((r) => r.signature));
-      const todo = sigs.filter((x) => !have.has(x.signature)); job.total = todo.length; job.done = 0;
+      const todo = sigs.filter((x) => !have.has(x.signature)); job.total = todo.length; job.done = 0; job.stored = 0;
       let idx = 0;
       const worker = async () => {
         while (idx < todo.length) {
@@ -346,12 +346,17 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
             if (txs[k] === undefined) continue;
             await pool.query("INSERT INTO tx_cache(address, signature, slot, data) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
               [addr, chunk[k].signature, (txs[k] && txs[k].slot) || chunk[k].slot || 0, JSON.stringify(extractTx(txs[k], addr))]);
+            job.stored++;
           }
           job.done += chunk.length;
         }
       };
       await Promise.all(Array.from({ length: RPC_CONC }, worker));
-      job.error = null;
+      // A wallet counts as complete only once (almost) every transaction is stored. Until then the page keeps waiting,
+      // so it never draws a chart from a partial history.
+      const failed = todo.length - job.stored;
+      if (failed <= Math.max(2, Math.floor(todo.length * 0.01))) { job.error = null; await pool.query("INSERT INTO hist_state(address) VALUES($1) ON CONFLICT DO NOTHING", [addr]); }
+      else job.error = `${failed} of ${todo.length} transactions could not be read`;
     } catch (e) { job.error = e.message; console.error("history", addr.slice(0, 6), e.message); }
     finally { active--; job.running = false; job.finished = Date.now(); }
   }
@@ -369,9 +374,12 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
       job = { running: true, done: 0, total: 0, finished: 0, error: null, truncated: false };
       jobs.set(addr, job); runJob(addr, job);
     }
+    const complete = (await pool.query("SELECT 1 FROM hist_state WHERE address=$1", [addr])).rows.length > 0;
+    if (!complete) {
+      if (job.running) return res.json({ status: "building", done: job.done, total: job.total });
+      return res.status(502).json({ error: "Could not read all of this wallet's transactions yet (" + (job.error || "unknown error") + "). It will retry." });
+    }
     const rows = (await pool.query("SELECT slot, data FROM tx_cache WHERE address=$1", [addr])).rows;
-    if (job.running && !rows.length) return res.json({ status: "building", done: job.done, total: job.total });
-    if (!job.running && job.error && !rows.length) return res.status(502).json({ error: "Could not read this wallet's transactions right now." });
     const events = rows.map((r) => { const d = JSON.parse(r.data); return d ? { ...d, sl: Number(r.slot) || d.sl } : null; });
     res.json({ status: "ready", refreshing: job.running, ...replay(events, !!job.truncated) });
   }));
@@ -407,6 +415,9 @@ async function initDb(pool) {
     slot BIGINT NOT NULL DEFAULT 0,
     data TEXT NOT NULL,
     PRIMARY KEY(address, signature))`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS hist_state(
+    address TEXT PRIMARY KEY,
+    completed_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
 }
 
 if (require.main === module) {
