@@ -3,75 +3,106 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Balance</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>Balance</h1>
-  <label class="scope">View
-    <select id="scope" aria-label="Wallet scope"></select>
-  </label>
-  <div id="auth" class="auth"></div>
-  <div id="status" role="status"></div>
+<header class="top">
+  <div class="wrap">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="7" fill="var(--accent)"/><path d="M6 17V13M11 17V9M16 17V6" stroke="var(--accent-ink)" stroke-width="2.4" stroke-linecap="round"/></svg>
+      Balance
+    </div>
+    <div class="spacer"></div>
+    <div class="pillselect"><label class="sr" for="scope">Wallets shown</label><select id="scope"></select></div>
+    <button class="btn quiet icon" id="theme" type="button" aria-label="Switch between light and dark theme"></button>
+    <div class="auth" id="auth"></div>
+  </div>
 </header>
 
-<main id="grid">
-  <section class="w wide" id="w-chart">
-    <div class="chead">
+<main class="wrap">
+  <div id="status" role="status"></div>
+
+  <section class="hero" id="w-chart" aria-label="Live chart">
+    <div class="hero-top">
       <div>
-        <h2 id="c-title">SOL / USD · live</h2>
-        <div><span class="big" id="c-price">—</span> <span id="c-delta" class="sub"></span></div>
+        <p class="hero-title" id="c-title">SOL price</p>
+        <div class="hero-figure" id="c-price">…</div>
+        <div class="hero-delta" id="c-delta"></div>
       </div>
       <div class="ctl">
-        <div class="tfs" id="modes" role="group" aria-label="Chart mode"></div>
-        <div class="tfs" id="tfs" role="group" aria-label="Timeframe"></div>
+        <div class="seg" id="modes" role="group" aria-label="Chart shows"></div>
+        <div class="seg" id="tfs" role="group" aria-label="Candle size"></div>
       </div>
     </div>
     <div id="chart"></div>
-    <div class="sub" id="c-note">Price ticks every 10 seconds. Candles from Coinbase.</div>
+    <div class="hero-note" id="c-note">Live price, updated every 10 seconds. Candles from Coinbase.</div>
   </section>
 
-  <section class="w" id="w-portfolio"><h2>Portfolio</h2><div class="body"></div></section>
-  <section class="w" id="w-price"><h2>SOL price</h2><div class="body"></div></section>
+  <div class="strip">
+    <div><div class="k">Portfolio value</div><div id="s-portfolio"></div></div>
+    <div><div class="k">SOL price</div><div id="s-price"></div></div>
+    <div><div class="k">What it's made of</div><div id="s-mix"></div></div>
+  </div>
 
-  <section class="w wide" id="w-wallets">
-    <h2>Wallets</h2>
-    <form id="add-form" class="addrow">
-      <input id="add-addr" placeholder="Paste a wallet address" autocomplete="off" spellcheck="false" aria-label="Wallet address">
-      <input id="add-label" class="short" placeholder="Name (optional)" maxlength="40" autocomplete="off" aria-label="Wallet name">
-      <button type="submit">Add</button>
-      <button type="button" class="ghost" id="phantom">Connect Phantom</button>
-    </form>
-    <details class="bulk">
-      <summary>Import several addresses</summary>
-      <textarea id="bulk-text" rows="5" spellcheck="false" aria-label="Addresses to import"
-        placeholder="One per line. Optional name before or after the address, for example:&#10;Main, 7xKX…&#10;Savings 9wFF…"></textarea>
-      <button type="button" id="bulk-go">Import</button>
-    </details>
-    <p class="hint" id="add-hint">To add another Phantom account, switch accounts inside Phantom, then press Connect Phantom again.</p>
-    <div class="body"></div>
+  <section class="rule" id="w-wallets">
+    <div class="sec-head">
+      <h2>Wallets</h2>
+      <div class="sec-actions">
+        <button class="btn" id="phantom" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a8 8 0 0 0-8 8v9l3-2 2.5 2 2.5-2 2.5 2 2.5-2 3 2v-9a8 8 0 0 0-8-8z"/><path d="M9.5 10.5v1.5M14.5 10.5v1.5"/></svg>Connect Phantom</button>
+        <button class="btn quiet" id="add-open" type="button">Add address</button>
+        <button class="btn quiet" id="import-open" type="button">Import list</button>
+      </div>
+    </div>
+    <div id="wallets-body"></div>
   </section>
 
-  <section class="w wide" id="w-tokens"><h2>Token holdings</h2><div class="body"></div></section>
-  <section class="w wide" id="w-activity"><h2>Recent activity</h2><div class="body"></div></section>
+  <div class="cols rule" style="margin-top:34px;padding-top:20px">
+    <section id="w-tokens"><div class="sec-head"><h2>Holdings</h2></div><div id="tokens-body"></div></section>
+    <section id="w-activity"><div class="sec-head"><h2>Recent activity</h2></div><div id="activity-body"></div></section>
+  </div>
+
+  <footer>Balance only reads public blockchain data. It never asks for a seed phrase or a private key, and it never signs anything.</footer>
 </main>
+
+<dialog id="adddlg">
+  <form id="add-form" method="dialog">
+    <h2>Add a wallet</h2>
+    <p>Paste any Solana address. You can only view it, never move anything.</p>
+    <label>Address <input id="add-addr" autocomplete="off" spellcheck="false" required></label>
+    <label>Name (optional) <input id="add-label" maxlength="40" autocomplete="off" placeholder="Savings"></label>
+    <div id="add-err" class="err" role="alert"></div>
+    <div class="btns"><button class="btn" type="submit">Add wallet</button><button class="btn quiet" type="button" data-close>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="importdlg">
+  <form method="dialog" id="import-form">
+    <h2>Import a list</h2>
+    <p>One wallet per line. Put a name before or after the address if you like.</p>
+    <label>Addresses <textarea id="bulk-text" rows="7" spellcheck="false" placeholder="Main, 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU&#10;Savings 9wFFyRfZBsuAha4YcuxcXLKwMxJR43S7fPfQLusDBzvT"></textarea></label>
+    <div id="import-err" class="err" role="alert"></div>
+    <div class="btns"><button class="btn" type="submit">Import wallets</button><button class="btn quiet" type="button" data-close>Cancel</button></div>
+  </form>
+</dialog>
 
 <dialog id="authdlg">
   <form id="authform" method="dialog">
     <h2>Save your wallets</h2>
-    <p class="hint">An account keeps your wallet list and loads it whenever you sign in. Wallet addresses are public, but pick a password you do not use anywhere else.</p>
+    <p>An account keeps your wallet list and loads it whenever you sign in. Wallet addresses are public, but choose a password you don't use anywhere else.</p>
     <label>Username <input id="au-user" autocomplete="username" maxlength="24" required></label>
     <label>Password <input id="au-pass" type="password" autocomplete="current-password" minlength="4" required></label>
     <div id="au-msg" class="err" role="alert"></div>
-    <div class="row">
-      <button type="button" id="au-login">Sign in</button>
-      <button type="button" id="au-register" class="ghost">Create account</button>
-      <button type="button" id="au-cancel" class="ghost">Cancel</button>
+    <div class="btns">
+      <button type="button" class="btn" id="au-login">Sign in</button>
+      <button type="button" class="btn quiet" id="au-register">Create account</button>
+      <button type="button" class="btn quiet" data-close>Cancel</button>
     </div>
   </form>
 </dialog>
 
+<div id="toast" role="status" aria-live="polite"></div>
 <script src="vendor/lightweight-charts.js"></script>
 <script src="app.js"></script>
 </body>

@@ -164,79 +164,120 @@ async function refresh() {
     renderAll(); applyMode(); loadActivity(); ensureHistory();
     const bad = addrs.filter(a => S.data[a]?.error);
     if (bad.length) setStatus(`${bad.length} wallet(s) failed to load (${S.data[bad[0]].error}). Retrying next refresh.`, true);
-    else setStatus(`${addrs.length} wallet${addrs.length > 1 ? "s" : ""} · updated ${new Date().toLocaleTimeString()} · refreshes every ${REFRESH_MS / 1000}s`);
+    else setStatus(`Updated ${new Date().toLocaleTimeString()}. Refreshes every ${REFRESH_MS / 1000} seconds.`);
   } finally { refreshing = false; }
 }
 function start() { clearInterval(refreshTimer); refresh(); refreshTimer = setInterval(refresh, REFRESH_MS); }
 
-/* ---------- widgets ---------- */
+/* ---------- rendering ---------- */
+const ICON = {
+  copy: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>'
+};
+const SKEL = '<div class="skel l"></div><div class="skel" style="width:55%"></div>';
+function avatarStyle(addr) {
+  let h = 0; for (const ch of addr) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const a = h % 360, b = (a + 50 + ((h >> 8) % 80)) % 360;
+  return `background:linear-gradient(135deg,hsl(${a} 70% 62%),hsl(${b} 70% 46%))`;
+}
+function ago(ts) {
+  const s = Date.now() / 1000 - ts;
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s / 60) + " min ago";
+  if (s < 86400) return Math.floor(s / 3600) + " hr ago";
+  if (s < 86400 * 14) { const d = Math.floor(s / 86400); return d + (d === 1 ? " day ago" : " days ago"); }
+  return new Date(ts * 1000).toLocaleDateString();
+}
+const fmtSol = n => n.toLocaleString("en-US", { maximumFractionDigits: 4 });
+const walletValue = a => { const t = totals([a]); return S.price ? t.sol * S.price.usd + t.st : 0; };
+
 function renderPortfolio() {
-  const el = $("#w-portfolio .body");
-  if (!S.wallets.length) { el.className = "body loading"; el.textContent = "Add a wallet to see your balance."; return; }
-  if (!haveTotals() || !S.price) { el.className = "body loading"; el.textContent = "Loading…"; return; }
+  const el = $("#s-portfolio");
+  if (!S.wallets.length) { el.innerHTML = '<div class="fig muted">$0.00</div><div class="sub">Add a wallet to get started.</div>'; return; }
+  if (!haveTotals() || !S.price) { el.innerHTML = SKEL; return; }
   const t = totals(scopeAddrs());
-  el.className = "body";
-  el.innerHTML = `<div class="big">${usd(t.sol * S.price.usd + t.st)}</div>
-    <div class="sub">${t.sol.toLocaleString("en-US", { maximumFractionDigits: 4 })} SOL = ${usd(t.sol * S.price.usd)}</div>
-    ${t.st ? `<div class="sub">${usd(t.st)} in stablecoins</div>` : ""}
-    ${t.failed ? `<div class="sub dn">${t.failed} wallet(s) not loaded yet</div>` : ""}`;
+  el.innerHTML = `<div class="fig">${usd(t.sol * S.price.usd + t.st)}</div>
+    <div class="sub">${fmtSol(t.sol)} SOL${t.st ? ` and ${usd(t.st)} in stablecoins` : ""}</div>
+    ${t.failed ? `<div class="sub loss">${t.failed} wallet${t.failed > 1 ? "s" : ""} could not load. Retrying.</div>` : ""}`;
 }
 function renderPrice() {
-  const el = $("#w-price .body"), p = S.price;
-  if (!p) { el.className = "body loading"; el.textContent = "Loading…"; return; }
-  const ch = p.change == null ? "" : `<span class="${p.change >= 0 ? "up" : "dn"}">${p.change >= 0 ? "▲" : "▼"} ${Math.abs(p.change).toFixed(2)}% (24h)</span>`;
-  el.className = "body";
-  el.innerHTML = `<div class="big">${usd(p.usd)}</div><div class="sub">${ch} <span class="muted">via ${esc(p.source)}</span></div>`;
+  const el = $("#s-price"), p = S.price;
+  if (!p) { el.innerHTML = SKEL; return; }
+  const ch = p.change == null ? "" : `<span class="pill ${p.change >= 0 ? "gain" : "loss"}">${p.change >= 0 ? "+" : "-"}${Math.abs(p.change).toFixed(2)}%</span> in 24 hours`;
+  el.innerHTML = `<div class="fig">${usd(p.usd)}</div><div class="sub">${ch || "Live from Coinbase"}</div>`;
+}
+function renderMix() {
+  const el = $("#s-mix");
+  if (!haveTotals() || !S.price) { el.innerHTML = S.wallets.length ? SKEL : '<div class="sub">Nothing to show yet.</div>'; return; }
+  const t = totals(scopeAddrs()), solUsd = t.sol * S.price.usd, total = solUsd + t.st;
+  if (total <= 0) { el.innerHTML = '<div class="sub">These wallets are empty.</div>'; return; }
+  const ps = solUsd / total * 100, pt = 100 - ps;
+  el.innerHTML = `<div class="mix" role="img" aria-label="${ps.toFixed(0)} percent SOL, ${pt.toFixed(0)} percent stablecoins">
+      <i style="width:${ps}%;background:var(--accent)"></i><i style="width:${pt}%;background:var(--muted);opacity:.55"></i></div>
+    <div class="legend"><span><b style="background:var(--accent)"></b>SOL ${ps.toFixed(1)}%</span>
+    <span><b style="background:var(--muted);opacity:.55"></b>Stablecoins ${pt.toFixed(1)}%</span></div>`;
 }
 function renderWallets() {
-  const el = $("#w-wallets .body");
-  if (!S.wallets.length) { el.className = "body loading"; el.textContent = "No wallets yet. Connect Phantom or paste an address above."; return; }
-  const rows = S.wallets.map(w => {
-    const d = S.data[w.address];
-    let sol = "…", val = "…";
-    if (d && d.error) { sol = '<span class="dn">error</span>'; val = ""; }
-    else if (d && S.price) {
-      const t = totals([w.address]);
-      sol = d.sol.toLocaleString("en-US", { maximumFractionDigits: 4 });
-      val = usd(t.sol * S.price.usd + t.st);
-    }
-    const sel = S.scope === w.address ? "sel" : "";
-    return `<tr class="${sel}"><td>${esc(w.label || "Wallet")}<br><a class="mono muted" href="https://solscan.io/account/${esc(w.address)}" target="_blank" rel="noopener">${esc(short(w.address))}</a></td>
-      <td class="r">${sol}</td><td class="r">${val}</td>
-      <td class="r"><button class="link" data-act="view" data-addr="${esc(w.address)}">View</button>
-      <button class="link" data-act="rename" data-addr="${esc(w.address)}">Rename</button>
-      <button class="link warn" data-act="remove" data-addr="${esc(w.address)}">Remove</button></td></tr>`;
+  const el = $("#wallets-body");
+  if (!S.wallets.length) {
+    el.innerHTML = `<div class="empty"><p>Add a wallet to see its balance, tokens and history. Connect Phantom to add the account you have selected there, or paste any Solana address. You can add as many as ${MAX_WALLETS}.</p>
+</div>`;
+    return;
+  }
+  const vals = S.wallets.map(w => walletValue(w.address)), sum = vals.reduce((a, b) => a + b, 0);
+  el.innerHTML = S.wallets.map((w, i) => {
+    const d = S.data[w.address], sel = S.scope === w.address;
+    let usdTxt = '<span class="muted">Loading</span>', solTxt = "";
+    if (d && d.error) { usdTxt = '<span class="loss">Could not load</span>'; solTxt = "Will retry"; }
+    else if (d && S.price) { usdTxt = usd(vals[i]); solTxt = fmtSol(d.sol) + " SOL"; }
+    const pct = sum > 0 ? vals[i] / sum * 100 : 0;
+    return `<div class="row wrow${sel ? " sel" : ""}">
+      <div class="av" style="${avatarStyle(w.address)}"></div>
+      <div class="who"><div class="nm">${esc(w.label || "Wallet")}</div>
+        <div class="addr"><span class="mono">${esc(short(w.address))}</span>
+          <button class="txt" data-act="copy" data-addr="${esc(w.address)}" aria-label="Copy address of ${esc(w.label || "wallet")}">${ICON.copy}</button></div></div>
+      <div class="amt"><div class="usd">${usdTxt}</div><div class="sol">${solTxt}</div></div>
+      <div class="share" title="${pct.toFixed(1)}% of your total"><i style="width:${pct}%"></i></div>
+      <div class="acts">
+        ${S.wallets.length > 1 ? `<button class="txt" data-act="view" data-addr="${esc(w.address)}">${sel ? "Show all wallets" : "Show only this"}</button>` : ""}
+        <button class="txt" data-act="rename" data-addr="${esc(w.address)}">Rename</button>
+        <a class="txt" href="https://solscan.io/account/${esc(w.address)}" target="_blank" rel="noopener">Explorer</a>
+        <button class="txt danger" data-act="remove" data-addr="${esc(w.address)}">Remove</button>
+      </div></div>`;
   }).join("");
-  el.className = "body";
-  el.innerHTML = `<div class="scroll"><table><tr><th>Wallet</th><th class="r">SOL</th><th class="r">Value (USD)</th><th></th></tr>${rows}</table></div>`;
 }
 function renderTokens() {
-  const el = $("#w-tokens .body");
-  if (!haveTotals()) { el.className = "body loading"; el.textContent = S.wallets.length ? "Loading…" : "Add a wallet to see tokens."; return; }
-  const t = totals(scopeAddrs());
-  const list = Object.entries(t.tokens).map(([mint, amt]) => ({ mint, amt })).sort((a, b) => b.amt - a.amt);
-  el.className = "body";
-  if (!list.length) { el.innerHTML = '<span class="muted">No token balances found.</span>'; return; }
-  const rows = list.map(x => {
-    const k = KNOWN[x.mint], sym = k ? k[0] : short(x.mint), val = k && k[1] != null ? usd(x.amt * k[1]) : "—";
-    return `<tr><td><a href="https://solscan.io/token/${esc(x.mint)}" target="_blank" rel="noopener">${esc(sym)}</a></td>
-      <td class="r">${x.amt.toLocaleString("en-US", { maximumFractionDigits: 6 })}</td><td class="r">${val}</td></tr>`;
-  }).join("");
-  el.innerHTML = `<div class="scroll"><table><tr><th>Token</th><th class="r">Amount</th><th class="r">USD</th></tr>${rows}</table></div>`;
+  const el = $("#tokens-body");
+  if (!haveTotals() || !S.price) { el.innerHTML = S.wallets.length ? SKEL : '<div class="empty"><p>Holdings appear here once you add a wallet.</p></div>'; return; }
+  const t = totals(scopeAddrs()), solUsd = t.sol * S.price.usd, total = solUsd + t.st;
+  const share = v => total > 0 ? (v / total * 100).toFixed(1) + "%" : "";
+  const rows = [];
+  if (t.sol > 0 || !Object.keys(t.tokens).length) rows.push(`<div class="row hrow"><div class="tk sol">SOL</div>
+    <div class="who"><div class="nm">Solana</div><div class="addr">${fmtSol(t.sol)} SOL</div></div>
+    <div class="amt"><div class="usd">${usd(solUsd)}</div><div class="sol">${share(solUsd)}</div></div></div>`);
+  Object.entries(t.tokens).map(([mint, amt]) => ({ mint, amt })).sort((a, b) => b.amt - a.amt).forEach(x => {
+    const k = KNOWN[x.mint], priced = k && k[1] != null, sym = k ? k[0] : "Unlisted token";
+    const val = priced ? x.amt * k[1] : null;
+    rows.push(`<div class="row hrow"><div class="tk">${esc(k ? k[0].slice(0, 4) : "?")}</div>
+      <div class="who"><div class="nm"><a href="https://solscan.io/token/${esc(x.mint)}" target="_blank" rel="noopener" style="color:inherit">${esc(sym)}</a></div>
+        <div class="addr">${x.amt.toLocaleString("en-US", { maximumFractionDigits: 6 })}${k ? "" : ` <span class="mono">${esc(short(x.mint))}</span>`}</div></div>
+      <div class="amt"><div class="usd">${priced ? usd(val) : '<span class="muted">No price yet</span>'}</div><div class="sol">${priced ? share(val) : ""}</div></div></div>`);
+  });
+  el.innerHTML = rows.join("");
 }
 function renderActivity() {
-  const el = $("#w-activity .body"), many = scopeAddrs().length > 1;
-  if (!S.wallets.length) { el.className = "body loading"; el.textContent = "Add a wallet to see activity."; return; }
-  el.className = "body";
-  if (!S.activity.length) { el.innerHTML = '<span class="muted">No transactions found yet.</span>'; return; }
-  const rows = S.activity.map(s => `<tr>
-    <td class="mono"><a href="https://solscan.io/tx/${esc(s.signature)}" target="_blank" rel="noopener">${esc(short(s.signature))}</a></td>
-    ${many ? `<td>${esc(label(s.wallet))}</td>` : ""}
-    <td>${s.err ? '<span class="dn">Failed</span>' : '<span class="up">Success</span>'}</td>
-    <td class="r">${s.blockTime ? new Date(s.blockTime * 1000).toLocaleString() : "—"}</td></tr>`).join("");
-  el.innerHTML = `<div class="scroll"><table><tr><th>Signature</th>${many ? "<th>Wallet</th>" : ""}<th>Status</th><th class="r">Time</th></tr>${rows}</table></div>`;
+  const el = $("#activity-body"), many = scopeAddrs().length > 1;
+  if (!S.wallets.length) { el.innerHTML = '<div class="empty"><p>Transactions appear here once you add a wallet.</p></div>'; return; }
+  if (!S.activity.length) { el.innerHTML = '<div class="empty"><p>No transactions found yet.</p></div>'; return; }
+  el.innerHTML = S.activity.map(s => `<div class="row arow">
+    <span class="dot${s.err ? " bad" : ""}" title="${s.err ? "Failed" : "Succeeded"}"></span>
+    <div class="who"><a class="mono" href="https://solscan.io/tx/${esc(s.signature)}" target="_blank" rel="noopener">${esc(short(s.signature))}</a>
+      ${many ? `<span class="chip">${esc(label(s.wallet))}</span>` : ""}${s.err ? ' <span class="loss">Failed</span>' : ""}</div>
+    <div class="muted" title="${s.blockTime ? esc(new Date(s.blockTime * 1000).toLocaleString()) : ""}">${s.blockTime ? ago(s.blockTime) : ""}</div></div>`).join("");
 }
-function renderAll() { renderPortfolio(); renderPrice(); renderWallets(); renderTokens(); renderActivity(); }
+function renderLive() { renderPortfolio(); renderPrice(); renderMix(); renderWallets(); renderTokens(); }
+function renderAll() { renderLive(); renderActivity(); }
 
 function renderScope() {
   const sel = $("#scope");
@@ -244,11 +285,12 @@ function renderScope() {
     S.wallets.map(w => `<option value="${esc(w.address)}">${esc(w.label || short(w.address))}</option>`).join("");
   sel.value = scopeAddrs().length === 1 && S.scope !== "all" ? S.scope : "all";
   sel.disabled = S.wallets.length < 2;
+  sel.parentElement.style.display = S.wallets.length ? "" : "none";
 }
 function renderAuth() {
   const el = $("#auth");
-  if (S.user) el.innerHTML = `<span>Signed in as <strong>${esc(S.user.username)}</strong></span><button class="ghost" id="signout">Sign out</button>`;
-  else el.innerHTML = `<span>Guest: list saved in this browser only</span><button id="signin">Sign in or create account</button>`;
+  if (S.user) el.innerHTML = `<span>Signed in as <strong>${esc(S.user.username)}</strong></span><button class="btn quiet" id="signout" type="button">Sign out</button>`;
+  else el.innerHTML = `<span>Saved in this browser only</span><button class="btn" id="signin" type="button">Sign in</button>`;
 }
 
 /* ---------- live candlestick chart ---------- */
@@ -306,7 +348,7 @@ function initChart() {
   const css = getComputedStyle(document.documentElement), v = n => css.getPropertyValue(n).trim();
   chart = LightweightCharts.createChart($("#chart"), {
     autoSize: true,
-    layout: { background: { color: v("--panel") }, textColor: v("--muted"), fontFamily: "ui-monospace,Menlo,Consolas,monospace" },
+    layout: { background: { color: v("--panel") }, textColor: v("--muted"), fontFamily: "Geist,system-ui,sans-serif" },
     grid: { vertLines: { color: v("--line") }, horzLines: { color: v("--line") } },
     rightPriceScale: { borderColor: v("--line") },
     timeScale: { borderColor: v("--line"), timeVisible: true, secondsVisible: false },
@@ -314,7 +356,7 @@ function initChart() {
     localization: { timeFormatter: t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) }
   });
   series = chart.addCandlestickSeries({
-    upColor: v("--accent"), downColor: v("--down"), borderVisible: false, wickUpColor: v("--accent"), wickDownColor: v("--down")
+    upColor: v("--gain"), downColor: v("--loss"), borderVisible: false, wickUpColor: v("--gain"), wickDownColor: v("--loss")
   });
   loadCandles();
 }
@@ -333,7 +375,7 @@ function updateNote() {
 }
 function applyMode() {
   [...$("#modes").children].forEach(c => c.className = c.dataset.m === mode ? "on" : "");
-  $("#c-title").textContent = portfolioOn() ? (scopeAddrs().length > 1 ? "Portfolio value · all wallets · USD" : "Portfolio value · USD") + " · live" : "SOL / USD · live";
+  $("#c-title").textContent = portfolioOn() ? (scopeAddrs().length > 1 ? "Portfolio value across all wallets" : "Portfolio value") : "SOL price";
   updateNote();
   if (series && raw.length) { series.setData(waitingHist() ? [] : raw.map(tr)); chart.timeScale().fitContent(); }
   paintChartHeader();
@@ -368,8 +410,8 @@ function paintChartHeader() {
   const cur = tr(last).close, first = tr(raw[0]).open;
   $("#c-price").textContent = usd(cur);
   const d = cur - first, p = d / first * 100, el = $("#c-delta");
-  el.className = "sub " + (d >= 0 ? "up" : "dn");
-  el.textContent = `${d >= 0 ? "▲" : "▼"} ${usd(Math.abs(d))} (${Math.abs(p).toFixed(2)}%) over this range`;
+  el.className = "hero-delta " + (d >= 0 ? "gain" : "loss");
+  el.textContent = `${d >= 0 ? "Up" : "Down"} ${usd(Math.abs(d))} (${Math.abs(p).toFixed(2)}%) over this range`;
 }
 async function tick() {
   if (document.hidden) return;
@@ -378,7 +420,7 @@ async function tick() {
     const p = parseFloat((await r.json()).price);
     if (!isFinite(p)) return;
     S.price = { usd: p, change: S.price ? S.price.change : null, source: "Coinbase live" };
-    renderPortfolio(); renderPrice(); renderWallets();
+    renderLive();
     if (series && last) {
       const g = TF[tf], bucket = Math.floor(Date.now() / 1000 / g) * g;
       if (bucket === last.time) { last = { ...last, high: Math.max(last.high, p), low: Math.min(last.low, p), close: p }; raw[raw.length - 1] = last; }
@@ -456,22 +498,27 @@ async function ensureHistory() {
 }
 
 /* ---------- Phantom, import, account UI ---------- */
-function note(msg, err) { $("#add-hint").textContent = msg; $("#add-hint").style.color = err ? "var(--down)" : ""; }
-function reportAdd(r, what) {
+let toastTimer;
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 4500);
+}
+function addSummary(r, what) {
   const parts = [];
-  if (r.added) parts.push(`Added ${r.added} ${what}.`);
+  if (r.added) parts.push(`Added ${r.added} ${what}${r.added > 1 && what === "wallet" ? "s" : ""}.`);
   if (r.dup) parts.push(`${r.dup} already in your list.`);
-  if (r.over) parts.push(`${r.over} skipped (limit is ${MAX_WALLETS}).`);
-  note(parts.join(" ") || "Nothing to add.", !r.added && !r.dup);
+  if (r.over) parts.push(`${r.over} skipped because the limit is ${MAX_WALLETS}.`);
+  return parts.join(" ") || "Nothing to add.";
 }
 async function connectPhantom() {
   const p = window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null);
-  if (!p) { note("Phantom was not found in this browser. Install it from phantom.app, or paste an address instead.", true); return; }
+  if (!p) { toast("Phantom was not found in this browser. Install it from phantom.app, or add an address instead."); return; }
   try {
     const { publicKey } = await p.connect();
     const address = publicKey.toString();
-    reportAdd(await addWallets([{ address, label: "Phantom " + short(address) }]), "wallet");
-  } catch (e) { note("Phantom connection was not approved.", true); }
+    const r = await addWallets([{ address, label: "Phantom " + short(address) }]);
+    toast(r.dup ? "That Phantom account is already in your list. To add another, switch accounts in Phantom and connect again." : addSummary(r, "wallet"));
+  } catch (e) { toast("Phantom did not approve the connection."); }
 }
 function parseImport(text) {
   const found = [], bad = [];
@@ -485,25 +532,63 @@ function parseImport(text) {
   return { found, bad };
 }
 
+/* theme */
+function effectiveDark() {
+  const t = document.documentElement.getAttribute("data-theme");
+  return t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+}
+function applyChartTheme() {
+  if (!chart || !series) return;
+  const css = getComputedStyle(document.documentElement), v = n => css.getPropertyValue(n).trim();
+  chart.applyOptions({
+    layout: { background: { color: v("--panel") }, textColor: v("--muted") },
+    grid: { vertLines: { color: v("--line") }, horzLines: { color: v("--line") } },
+    rightPriceScale: { borderColor: v("--line") }, timeScale: { borderColor: v("--line") }
+  });
+  series.applyOptions({ upColor: v("--gain"), downColor: v("--loss"), wickUpColor: v("--gain"), wickDownColor: v("--loss") });
+}
+function applyTheme(t) {
+  const root = document.documentElement;
+  if (t) root.setAttribute("data-theme", t); else root.removeAttribute("data-theme");
+  $("#theme").innerHTML = effectiveDark() ? ICON.sun : ICON.moon;
+  applyChartTheme();
+}
+
 function wireUi() {
+  $("#theme").addEventListener("click", () => { const next = effectiveDark() ? "light" : "dark"; store.set("theme", next); applyTheme(next); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyTheme(store.get("theme", "")));
+  document.addEventListener("click", e => { const c = e.target.closest("[data-close]"); if (c) c.closest("dialog").close(); });
+
+  const open = (id, focus) => { $("#" + id).showModal(); if (focus) $(focus).focus(); };
+  $("#add-open").addEventListener("click", () => { $("#add-err").textContent = ""; open("adddlg", "#add-addr"); });
+  $("#import-open").addEventListener("click", () => { $("#import-err").textContent = ""; open("importdlg", "#bulk-text"); });
+  $("#phantom").addEventListener("click", connectPhantom);
+
   $("#add-form").addEventListener("submit", async e => {
     e.preventDefault();
     const address = $("#add-addr").value.trim();
-    if (!new RegExp("^" + BASE58_RE.source + "$").test(address)) { note("That does not look like a Solana address.", true); return; }
-    reportAdd(await addWallets([{ address, label: $("#add-label").value.trim() }]), "wallet");
-    $("#add-addr").value = ""; $("#add-label").value = "";
+    if (!new RegExp("^" + BASE58_RE.source + "$").test(address)) { $("#add-err").textContent = "That does not look like a Solana address. Check it and paste it again."; return; }
+    const r = await addWallets([{ address, label: $("#add-label").value.trim() }]);
+    $("#adddlg").close(); $("#add-addr").value = ""; $("#add-label").value = "";
+    toast(r.dup ? "That wallet is already in your list." : addSummary(r, "wallet"));
   });
-  $("#phantom").addEventListener("click", connectPhantom);
-  $("#bulk-go").addEventListener("click", async () => {
+  $("#import-form").addEventListener("submit", async e => {
+    e.preventDefault();
     const { found, bad } = parseImport($("#bulk-text").value);
-    const r = await addWallets(found); reportAdd(r, "wallets");
-    if (bad.length) note($("#add-hint").textContent + ` ${bad.length} line(s) had no address.`, !r.added);
-    if (r.added) $("#bulk-text").value = "";
+    if (!found.length) { $("#import-err").textContent = "No Solana addresses found. Put one address on each line."; return; }
+    const r = await addWallets(found);
+    $("#importdlg").close(); if (r.added || r.dup) $("#bulk-text").value = "";
+    toast(addSummary(r, "wallet") + (bad.length ? ` ${bad.length} line${bad.length > 1 ? "s" : ""} had no address.` : ""));
   });
+
   $("#w-wallets").addEventListener("click", async e => {
     const b = e.target.closest("button[data-act]"); if (!b) return;
     const addr = b.dataset.addr, act = b.dataset.act;
+    if (act === "phantom") connectPhantom();
+    if (act === "add") $("#add-open").click();
+    if (act === "import") $("#import-open").click();
     if (act === "view") { S.scope = S.scope === addr ? "all" : addr; scopeChanged(); }
+    if (act === "copy") { try { await navigator.clipboard.writeText(addr); toast("Address copied."); } catch { toast("Could not copy. Select the address and copy it manually."); } }
     if (act === "remove" && confirm("Remove " + label(addr) + " from your list?")) await removeWallet(addr);
     if (act === "rename") {
       const v = prompt("Name for this wallet:", S.wallets.find(w => w.address === addr)?.label || "");
@@ -511,12 +596,13 @@ function wireUi() {
     }
   });
   $("#scope").addEventListener("change", e => { S.scope = e.target.value; scopeChanged(); });
+
   $("#auth").addEventListener("click", async e => {
     if (e.target.id === "signin") { $("#au-msg").textContent = ""; $("#authdlg").showModal(); $("#au-user").focus(); }
     if (e.target.id === "signout") {
       try { await api("/logout", "POST", {}); } catch { }
       S.user = null; S.wallets = []; S.data = {}; S.hist = {}; S.histErr = {}; S.activity = [];
-      renderAuth(); walletsChanged();
+      renderAuth(); walletsChanged(); toast("Signed out.");
     }
   });
   const authSubmit = async kind => {
@@ -534,12 +620,11 @@ function wireUi() {
       store.del("wallets");
       $("#au-pass").value = ""; $("#authdlg").close();
       renderAuth(); walletsChanged();
-      setStatus(kind === "register" ? "Account created. Your wallet list is saved." : "Signed in. Your wallet list is loaded.");
+      toast(kind === "register" ? "Account created. Your wallet list is saved." : "Signed in. Your wallet list is loaded.");
     } catch (e) { msg.textContent = e.message; }
   };
   $("#au-login").addEventListener("click", () => authSubmit("login"));
   $("#au-register").addEventListener("click", () => authSubmit("register"));
-  $("#au-cancel").addEventListener("click", () => $("#authdlg").close());
   $("#authform").addEventListener("submit", e => { e.preventDefault(); authSubmit("login"); });
 }
 function scopeChanged() {
@@ -549,7 +634,7 @@ function scopeChanged() {
 
 /* ---------- boot ---------- */
 async function init() {
-  wireUi(); initChart(); tick(); setInterval(tick, TICK_MS);
+  wireUi(); initChart(); applyTheme(store.get("theme", "")); tick(); setInterval(tick, TICK_MS);
   try { S.user = await api("/me"); } catch { S.user = null; }
   try { await loadWallets(); } catch (e) { setStatus("Could not load your wallet list: " + e.message, true); }
   renderAuth(); renderScope(); renderAll(); applyMode(); start();
