@@ -44,6 +44,37 @@ async function checkPassword(pw, stored) {
 }
 
 
+
+/* ---------- balance history: each transaction is fetched once and kept in Postgres ---------- */
+const WSOL = "So11111111111111111111111111111111111111112";
+const STABLE = new Set(["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]); // USDC, USDT, counted at $1
+const HIST_DAYS = 330, MAX_SIGS = 2000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function extractTx(tx, addr) {
+  if (!tx || !tx.meta) return null;
+  const keys = tx.transaction.message.accountKeys.map((k) => k.pubkey || k);
+  const i = keys.indexOf(addr); if (i < 0) return null;
+  const sum = (list) => {
+    const o = {};
+    for (const b of list || []) if (b.owner === addr && (b.mint === WSOL || STABLE.has(b.mint))) o[b.mint] = (o[b.mint] || 0) + (b.uiTokenAmount.uiAmount || 0);
+    return o;
+  };
+  const pre = sum(tx.meta.preTokenBalances), post = sum(tx.meta.postTokenBalances);
+  for (const m in pre) if (!(m in post)) post[m] = 0;
+  return { t: tx.blockTime, sl: tx.slot, so: tx.meta.preBalances[i] / 1e9, sp: tx.meta.postBalances[i] / 1e9, tq: pre, tp: post };
+}
+// Replays transactions oldest to newest into balance points: native SOL plus wrapped SOL, and stablecoins in USD.
+function replay(events, truncated) {
+  const evs = events.filter((e) => e && e.t).sort((a, b) => a.sl - b.sl);
+  if (!evs.length) return { init: { sol: 0, st: 0 }, points: [], count: 0, truncated: false };
+  const stables = (tok) => Object.entries(tok).reduce((t, [m, a]) => (m === WSOL ? t : t + a), 0);
+  const tok = { ...evs[0].tq };
+  const init = { sol: evs[0].so + (tok[WSOL] || 0), st: stables(tok) };
+  const points = evs.map((e) => { Object.assign(tok, e.tp); return { t: e.t, sol: e.sp + (tok[WSOL] || 0), st: stables(tok) }; });
+  return { init, points, count: evs.length, truncated };
+}
+
 /* ---------- market data and news (fetched once, cached, shared by all visitors) ---------- */
 function cached(ttlMs, fn) {
   let value = null, at = 0, inflight = null;
@@ -266,6 +297,82 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
     res.json(await up.json());
   }));
 
+  /* ----- balance history ----- */
+  const RPC_BATCH = Number(process.env.RPC_BATCH) || 10, RPC_CONC = Number(process.env.RPC_CONCURRENCY) || 3;
+  const jobs = new Map(); let active = 0, batchOk = true;
+  async function rpcRaw(body) {
+    for (let i = 0; ; i++) {
+      const r = await fetch(rpcUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
+      if (r.status === 429 && i < 6) { await sleep(1500 * (i + 1)); continue; }
+      if (!r.ok) throw new Error("RPC " + r.status);
+      return r.json();
+    }
+  }
+  async function rpcCall(method, params) {
+    const j = await rpcRaw({ jsonrpc: "2.0", id: 1, method, params });
+    if (j.error) throw new Error(j.error.message);
+    return j.result;
+  }
+  // Fetches several transactions in one request when the RPC provider allows it, otherwise one by one.
+  async function txBatch(sigs) {
+    const opts = { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" };
+    if (batchOk && sigs.length > 1) {
+      try {
+        const j = await rpcRaw(sigs.map((sg, i) => ({ jsonrpc: "2.0", id: i, method: "getTransaction", params: [sg, opts] })));
+        if (Array.isArray(j) && j.length === sigs.length && j.every((x) => !x.error)) { const by = new Map(j.map((x) => [x.id, x.result])); return sigs.map((_, i) => by.get(i)); }
+        if (!Array.isArray(j)) batchOk = false;
+      } catch (e) { batchOk = false; }
+    }
+    return Promise.all(sigs.map((sg) => rpcCall("getTransaction", [sg, opts]).catch(() => undefined))); // undefined = failed, retried next time
+  }
+  async function runJob(addr, job) {
+    active++;
+    try {
+      const cutoff = Date.now() / 1000 - HIST_DAYS * 86400, sigs = []; let before, done = false;
+      while (!done && sigs.length < MAX_SIGS) {
+        const page = await rpcCall("getSignaturesForAddress", [addr, { limit: 1000, ...(before ? { before } : {}) }]);
+        for (const x of page) { sigs.push(x); if (x.blockTime && x.blockTime < cutoff) { done = true; break; } }
+        if (page.length < 1000) done = true; else before = page[page.length - 1].signature;
+      }
+      job.truncated = sigs.length >= MAX_SIGS;
+      const have = new Set((await pool.query("SELECT signature FROM tx_cache WHERE address=$1", [addr])).rows.map((r) => r.signature));
+      const todo = sigs.filter((x) => !have.has(x.signature)); job.total = todo.length; job.done = 0;
+      let idx = 0;
+      const worker = async () => {
+        while (idx < todo.length) {
+          const chunk = todo.slice(idx, idx + RPC_BATCH); idx += RPC_BATCH;
+          const txs = await txBatch(chunk.map((x) => x.signature));
+          for (let k = 0; k < chunk.length; k++) {
+            if (txs[k] === undefined) continue;
+            await pool.query("INSERT INTO tx_cache(address, signature, slot, data) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+              [addr, chunk[k].signature, (txs[k] && txs[k].slot) || chunk[k].slot || 0, JSON.stringify(extractTx(txs[k], addr))]);
+          }
+          job.done += chunk.length;
+        }
+      };
+      await Promise.all(Array.from({ length: RPC_CONC }, worker));
+      job.error = null;
+    } catch (e) { job.error = e.message; console.error("history", addr.slice(0, 6), e.message); }
+    finally { active--; job.running = false; job.finished = Date.now(); }
+  }
+  app.get("/api/history", wrap(async (req, res) => {
+    const addr = String(req.query.address || "");
+    if (!BASE58.test(addr)) return res.status(400).json({ error: "Not a Solana address." });
+    if (!limit("hist:" + req.ip, 120, 60_000)) return res.status(429).json({ error: "Too many requests." });
+    let job = jobs.get(addr);
+    if (!job || (!job.running && Date.now() - job.finished > 120_000)) {
+      if (!job && !limit("histnew:" + req.ip, 20, 3_600_000)) return res.status(429).json({ error: "Too many new wallets from this network. Try later." });
+      if (active >= 2) return res.json({ status: "building", done: 0, total: 0 }); // wait for a free slot
+      job = { running: true, done: 0, total: 0, finished: 0, error: null, truncated: false };
+      jobs.set(addr, job); runJob(addr, job);
+    }
+    const rows = (await pool.query("SELECT slot, data FROM tx_cache WHERE address=$1", [addr])).rows;
+    if (job.running && !rows.length) return res.json({ status: "building", done: job.done, total: job.total });
+    if (!job.running && job.error && !rows.length) return res.status(502).json({ error: "Could not read this wallet's transactions right now." });
+    const events = rows.map((r) => { const d = JSON.parse(r.data); return d ? { ...d, sl: Number(r.slot) || d.sl } : null; });
+    res.json({ status: "ready", refreshing: job.running, ...replay(events, !!job.truncated) });
+  }));
+
   /* ----- market overview and news (cached server side) ----- */
   const feed = (fn, name) => wrap(async (req, res) => {
     if (!limit(name + ":" + req.ip, 120, 60_000)) return res.status(429).json({ error: "Too many requests." });
@@ -291,6 +398,12 @@ async function initDb(pool) {
     label TEXT NOT NULL DEFAULT '',
     position INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(user_id, address))`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS tx_cache(
+    address TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    slot BIGINT NOT NULL DEFAULT 0,
+    data TEXT NOT NULL,
+    PRIMARY KEY(address, signature))`);
 }
 
 if (require.main === module) {

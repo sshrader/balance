@@ -14,7 +14,7 @@ const KNOWN = {
 };
 const WSOL = "So11111111111111111111111111111111111111112";
 const REFRESH_MS = 60000, TICK_MS = 10000, MAX_WALLETS = 25;
-const MAX_SIGS = 2000, HIST_DAYS = 330, HIST_STALE_MS = 600000;
+const HIST_STALE_MS = 600000;
 const BASE58_RE = /[1-9A-HJ-NP-Za-km-z]{32,44}/;
 const TF = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "1D": 86400 };
 
@@ -444,52 +444,21 @@ async function tick() {
   } catch { /* keep the last value; the next tick retries */ }
 }
 
-/* ---------- balance history from transactions ---------- */
-const loadCache = a => { try { return JSON.parse(localStorage.getItem("hist2:" + a) || "{}"); } catch { return {}; } };
-const saveCache = (a, c) => { try { localStorage.setItem("hist2:" + a, JSON.stringify(c)); } catch { } };
-
-async function fetchTx(sig, addr) {
-  const tx = await rpcRetry("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
-  if (!tx || !tx.meta) return null;
-  const keys = tx.transaction.message.accountKeys.map(k => k.pubkey || k);
-  const i = keys.indexOf(addr); if (i < 0) return null;
-  const sum = list => {
-    const o = {};
-    for (const b of list || []) if (b.owner === addr && (b.mint === WSOL || (KNOWN[b.mint] && KNOWN[b.mint][1] != null))) o[b.mint] = (o[b.mint] || 0) + (b.uiTokenAmount.uiAmount || 0);
-    return o;
-  };
-  const pre = sum(tx.meta.preTokenBalances), post = sum(tx.meta.postTokenBalances);
-  for (const m in pre) if (!(m in post)) post[m] = 0;
-  return { t: tx.blockTime, sl: tx.slot, so: tx.meta.preBalances[i] / 1e9, sp: tx.meta.postBalances[i] / 1e9, tq: pre, tp: post };
-}
+/* ---------- balance history (built once on the server, then loaded instantly) ---------- */
 async function buildHistory(addr, n, total) {
-  const cache = loadCache(addr), cutoff = Date.now() / 1000 - HIST_DAYS * 86400;
-  const tag = total > 1 ? `wallet ${n} of ${total}: ` : "";
+  const tag = total > 1 ? `wallet ${n} of ${total}, ` : "";
   try {
-    const sigs = []; let before, done = false;
-    while (!done && sigs.length < MAX_SIGS) {
-      const page = await rpcRetry("getSignaturesForAddress", [addr, { limit: 1000, ...(before ? { before } : {}) }]);
-      for (const s of page) { sigs.push(s); if (s.blockTime && s.blockTime < cutoff) { done = true; break; } }
-      if (page.length < 1000) done = true; else before = page[page.length - 1].signature;
+    for (let i = 0; i < 900; i++) { // waits up to about 30 minutes for a first-time build
+      const r = await api("/history?address=" + encodeURIComponent(addr));
+      if (r.status === "ready") {
+        S.hist[addr] = { init: r.init, points: r.points, count: r.count, truncated: r.truncated };
+        S.histTime[addr] = Date.now(); delete S.histErr[addr]; return;
+      }
+      S.histProgress = r.total ? `Reading your transactions for the first time, ${tag}${r.done} of ${r.total}. This happens once per wallet, then it loads instantly.` : `Starting on your transaction history, ${tag}this happens once per wallet…`;
+      if (mode === "portfolio") updateNote();
+      await sleep(2000);
     }
-    const todo = sigs.filter(s => !(s.signature in cache));
-    let k = 0;
-    await pool(todo, 3, async s => {
-      try { cache[s.signature] = (await fetchTx(s.signature, addr)) || 0; } catch { /* retried next time */ }
-      k++;
-      if (k % 5 === 0) { S.histProgress = `Rebuilding your balance history, ${tag}${k} of ${todo.length} transactions…`; if (mode === "portfolio") updateNote(); }
-    });
-    saveCache(addr, cache);
-    const evs = sigs.map(s => cache[s.signature]).filter(e => e && e.t).sort((a, b) => a.sl - b.sl);
-    if (!evs.length) { S.hist[addr] = { init: { sol: 0, st: 0 }, points: [], count: 0, truncated: false }; }
-    else {
-      const val = tok => Object.entries(tok).reduce((t, [m, a]) => m === WSOL ? t : t + a * KNOWN[m][1], 0);
-      const tokState = { ...evs[0].tq };
-      const init = { sol: evs[0].so + (tokState[WSOL] || 0), st: val(tokState) };
-      const points = evs.map(e => { Object.assign(tokState, e.tp); return { t: e.t, sol: e.sp + (tokState[WSOL] || 0), st: val(tokState) }; });
-      S.hist[addr] = { init, points, count: evs.length, truncated: sigs.length >= MAX_SIGS };
-    }
-    S.histTime[addr] = Date.now(); delete S.histErr[addr];
+    throw new Error("timed out");
   } catch (e) { S.histErr[addr] = e.message; }
 }
 async function ensureHistory() {
