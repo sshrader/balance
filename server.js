@@ -53,7 +53,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function extractTx(tx, addr) {
   if (!tx || !tx.meta) return null;
-  const keys = tx.transaction.message.accountKeys.map((k) => k.pubkey || k);
+  const msg = tx.transaction && tx.transaction.message;
+  if (!msg || !Array.isArray(msg.accountKeys)) throw new Error("unrecognised transaction format");
+  const keys = msg.accountKeys.map((k) => k.pubkey || k);
+  const la = tx.meta.loadedAddresses; // address-table accounts, when the RPC lists them separately
+  if (la && keys.length < tx.meta.preBalances.length) keys.push(...(la.writable || []), ...(la.readonly || []));
   const i = keys.indexOf(addr); if (i < 0) return null;
   const sum = (list) => {
     const o = {};
@@ -300,6 +304,22 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
   /* ----- balance history ----- */
   const RPC_BATCH = Number(process.env.RPC_BATCH) || 10, RPC_CONC = Number(process.env.RPC_CONCURRENCY) || 3;
   const jobs = new Map(); let active = 0, batchOk = true;
+  let txVersion = 1; // Solana keeps adding transaction versions; the RPC tells us the highest one it needs
+  const txOpts = () => ({ encoding: "jsonParsed", maxSupportedTransactionVersion: txVersion, commitment: "confirmed" });
+  const versionHint = (msg) => { const m = /maxSupportedTransactionVersion"?:\s*(\d+)/.exec(String(msg)); return m ? Math.min(255, Number(m[1])) : null; };
+  // getTransaction that adopts a newer version number if the RPC asks for one, and falls back to 0 for old servers.
+  async function getTx(sig) {
+    for (let i = 0; i < 3; i++) {
+      try { return await rpcCall("getTransaction", [sig, txOpts()]); }
+      catch (e) {
+        const hint = versionHint(e.message);
+        if (hint != null && hint > txVersion) { txVersion = hint; continue; }
+        if (/invalid param|maxSupportedTransactionVersion/i.test(e.message) && txVersion > 0 && hint == null) { txVersion = 0; continue; }
+        throw e;
+      }
+    }
+    throw new Error("transaction version not supported");
+  }
   async function rpcRaw(body) {
     for (let i = 0; ; i++) {
       const r = await fetch(rpcUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
@@ -315,10 +335,9 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
   }
   // Fetches several transactions in one request when the RPC provider allows it, otherwise one by one.
   async function txBatch(sigs, job) {
-    const opts = { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" };
     if (batchOk && sigs.length > 1) {
       try {
-        const j = await rpcRaw(sigs.map((sg, i) => ({ jsonrpc: "2.0", id: i, method: "getTransaction", params: [sg, opts] })));
+        const j = await rpcRaw(sigs.map((sg, i) => ({ jsonrpc: "2.0", id: i, method: "getTransaction", params: [sg, txOpts()] })));
         if (Array.isArray(j) && j.length === sigs.length && j.every((x) => !x.error)) { const by = new Map(j.map((x) => [x.id, x.result])); return sigs.map((_, i) => by.get(i)); }
         if (!Array.isArray(j)) batchOk = false;
       } catch (e) { batchOk = false; }
@@ -326,7 +345,7 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
     // One at a time: firing a whole batch at once trips the rate limit on free RPC endpoints. undefined = failed.
     const out = [];
     for (const sg of sigs) {
-      try { out.push(await rpcCall("getTransaction", [sg, opts])); }
+      try { out.push(await getTx(sg)); }
       catch (e) { job.lastErr = e.message; out.push(undefined); }
     }
     return out;
