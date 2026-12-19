@@ -42,6 +42,7 @@ npm start
 
 - Passwords are hashed with scrypt. Logins are rate limited per username and per IP. Short passwords (4+ characters) are allowed on purpose, so use one you do not reuse elsewhere.
 - Up to 25 wallets per list.
+- Portfolio history needs a signed-in account and only works for wallets in that account's saved list, so strangers cannot spend your RPC credits.
 - Portfolio history is built on the server: each transaction is fetched once and stored in Postgres (`tx_cache` table), so after the first build it loads instantly on every device. It covers about 11 months or 2,000 transactions per wallet. It counts SOL, wrapped SOL, USDC and USDT. Staked SOL and other tokens are not included, so swapping into them shows as a drop.
 - Market data comes from CoinGecko and alternative.me, news from public RSS feeds (headlines and links only).
 - Chart library: [Lightweight Charts](https://github.com/tradingview/lightweight-charts) 4.1.3 (Apache-2.0), vendored in `public/vendor/`.

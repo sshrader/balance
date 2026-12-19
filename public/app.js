@@ -300,7 +300,7 @@ let tf = store.get("tf", "5m"); if (!TF[tf]) tf = "5m";
 let mode = store.get("mode", "price");           // "price" | "portfolio"
 let chart = null, series = null, area = null, raw = [], last = null;
 
-const portfolioOn = () => mode === "portfolio" && S.wallets.length > 0 && haveTotals();
+const portfolioOn = () => mode === "portfolio" && !!S.user && S.wallets.length > 0 && haveTotals();
 function histAt(h, t) {
   const pts = h.points; let lo = 0, hi = pts.length - 1, r = -1;
   while (lo <= hi) { const m = (lo + hi) >> 1; if (pts[m].t <= t) { r = m; lo = m + 1; } else hi = m - 1; }
@@ -369,6 +369,7 @@ function plot(c) { if (portfolioOn()) area.update({ time: c.time, value: c.close
 function updateNote() {
   const note = $("#c-note");
   if (mode !== "portfolio") { note.textContent = "Price ticks every 10 seconds. Candles from Coinbase."; return; }
+  if (!S.user) { note.textContent = "Sign in to chart your portfolio over time. Your history is read once and saved to your account. Showing SOL price for now."; return; }
   if (!S.wallets.length) { note.textContent = "Add a wallet to chart your portfolio. Showing SOL price for now."; return; }
   if (!haveTotals()) { note.textContent = "Loading wallet balances…"; return; }
   const addrs = scopeAddrs();
@@ -462,7 +463,7 @@ async function buildHistory(addr, n, total) {
   } catch (e) { S.histErr[addr] = e.message; }
 }
 async function ensureHistory() {
-  if (S.histBusy || mode !== "portfolio") return;
+  if (S.histBusy || mode !== "portfolio" || !S.user) return;
   S.histBusy = true;
   try {
     const addrs = scopeAddrs();

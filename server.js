@@ -355,9 +355,12 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
     } catch (e) { job.error = e.message; console.error("history", addr.slice(0, 6), e.message); }
     finally { active--; job.running = false; job.finished = Date.now(); }
   }
-  app.get("/api/history", wrap(async (req, res) => {
+  // Signed-in users only, and only for wallets saved in their own list, so strangers cannot spend RPC credits.
+  app.get("/api/history", requireUser, wrap(async (req, res) => {
     const addr = String(req.query.address || "");
     if (!BASE58.test(addr)) return res.status(400).json({ error: "Not a Solana address." });
+    const owned = await pool.query("SELECT 1 FROM wallets WHERE user_id=$1 AND address=$2", [req.user.id, addr]);
+    if (!owned.rows[0]) return res.status(403).json({ error: "Add this wallet to your saved list first." });
     if (!limit("hist:" + req.ip, 120, 60_000)) return res.status(429).json({ error: "Too many requests." });
     let job = jobs.get(addr);
     if (!job || (!job.running && Date.now() - job.finished > 120_000)) {
