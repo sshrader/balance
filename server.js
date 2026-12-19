@@ -314,7 +314,7 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
     return j.result;
   }
   // Fetches several transactions in one request when the RPC provider allows it, otherwise one by one.
-  async function txBatch(sigs) {
+  async function txBatch(sigs, job) {
     const opts = { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" };
     if (batchOk && sigs.length > 1) {
       try {
@@ -323,7 +323,13 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
         if (!Array.isArray(j)) batchOk = false;
       } catch (e) { batchOk = false; }
     }
-    return Promise.all(sigs.map((sg) => rpcCall("getTransaction", [sg, opts]).catch(() => undefined))); // undefined = failed, retried next time
+    // One at a time: firing a whole batch at once trips the rate limit on free RPC endpoints. undefined = failed.
+    const out = [];
+    for (const sg of sigs) {
+      try { out.push(await rpcCall("getTransaction", [sg, opts])); }
+      catch (e) { job.lastErr = e.message; out.push(undefined); }
+    }
+    return out;
   }
   async function runJob(addr, job) {
     active++;
@@ -337,26 +343,33 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
       job.truncated = sigs.length >= MAX_SIGS;
       const have = new Set((await pool.query("SELECT signature FROM tx_cache WHERE address=$1", [addr])).rows.map((r) => r.signature));
       const todo = sigs.filter((x) => !have.has(x.signature)); job.total = todo.length; job.done = 0; job.stored = 0;
+      const stored = new Set();
+      const save = async (x, tx) => {
+        await pool.query("INSERT INTO tx_cache(address, signature, slot, data) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+          [addr, x.signature, (tx && tx.slot) || x.slot || 0, JSON.stringify(extractTx(tx, addr))]);
+        stored.add(x.signature); job.stored++;
+      };
       let idx = 0;
       const worker = async () => {
         while (idx < todo.length) {
           const chunk = todo.slice(idx, idx + RPC_BATCH); idx += RPC_BATCH;
-          const txs = await txBatch(chunk.map((x) => x.signature));
-          for (let k = 0; k < chunk.length; k++) {
-            if (txs[k] === undefined) continue;
-            await pool.query("INSERT INTO tx_cache(address, signature, slot, data) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
-              [addr, chunk[k].signature, (txs[k] && txs[k].slot) || chunk[k].slot || 0, JSON.stringify(extractTx(txs[k], addr))]);
-            job.stored++;
-          }
+          const txs = await txBatch(chunk.map((x) => x.signature), job);
+          for (let k = 0; k < chunk.length; k++) if (txs[k] !== undefined) await save(chunk[k], txs[k]);
           job.done += chunk.length;
         }
       };
       await Promise.all(Array.from({ length: RPC_CONC }, worker));
+      // Second pass for anything that failed (usually a rate limit), slower and one request at a time.
+      const missing = todo.filter((x) => !stored.has(x.signature));
+      if (missing.length) {
+        await sleep(3000);
+        for (const x of missing) { const [tx] = await txBatch([x.signature], job); if (tx !== undefined) await save(x, tx); }
+      }
       // A wallet counts as complete only once (almost) every transaction is stored. Until then the page keeps waiting,
       // so it never draws a chart from a partial history.
       const failed = todo.length - job.stored;
       if (failed <= Math.max(2, Math.floor(todo.length * 0.01))) { job.error = null; await pool.query("INSERT INTO hist_state(address) VALUES($1) ON CONFLICT DO NOTHING", [addr]); }
-      else job.error = `${failed} of ${todo.length} transactions could not be read`;
+      else job.error = `${failed} of ${todo.length} transactions could not be read${job.lastErr ? ", last error: " + job.lastErr : ""}`;
     } catch (e) { job.error = e.message; console.error("history", addr.slice(0, 6), e.message); }
     finally { active--; job.running = false; job.finished = Date.now(); }
   }
