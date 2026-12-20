@@ -27,6 +27,10 @@
   .adm .pic{display:flex;gap:14px;align-items:center}
   .adm .pic img{width:72px;height:72px;border-radius:14px;object-fit:cover;background:var(--raise);border:1px solid var(--line)}
   .adm .pic input{border:0;padding:0;background:none}
+  .adm select{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:14px;width:100%;color:var(--text)}
+  .adm .result{border:1px solid var(--gain);border-radius:12px;padding:14px 16px;margin-top:16px}
+  .adm .result.bad{border-color:var(--loss)}
+  .adm .result .mint{font:12.5px var(--mono);word-break:break-all;margin:6px 0 10px}
   .adm .log{list-style:none;margin:14px 0 0;padding:0;font-size:13.5px}
   .adm .log li{padding:7px 0;border-bottom:1px solid var(--line);display:grid;grid-template-columns:22px 1fr;gap:8px}
   .adm .log .ok{color:var(--gain)} .adm .log .err2{color:var(--loss)} .adm .log .warn2{color:#e0914b} .adm .log .run{color:var(--muted)}
@@ -85,9 +89,37 @@
         <label>Twitter or X (optional) <input id="f-tw" autocomplete="off" placeholder="@yourcoin"></label>
       </div>
       <label>Website (optional) <input id="f-web" autocomplete="off" placeholder="https://"></label>
+      <label>After launch
+        <select id="f-after">
+          <option value="">Stay on this page</option>
+          <option value="gmgn">Open this coin on GMGN</option>
+          <option value="padre">Open this coin on Padre</option>
+        </select>
+        <span class="note" style="margin:0" id="after-note">Opens a new tab. Allow pop-ups for this site. Only mainnet coins show up on these sites.</span>
+      </label>
       <div class="row"><button class="btn" id="go" type="button">Launch coin</button></div>
       <div class="err" id="go-err" role="alert"></div>
       <ol class="log" id="log"></ol>
+      <div id="result"></div>
+    </section>
+
+    <section>
+      <h2>Fees</h2>
+      <p class="note" style="margin:0 0 12px">LaunchLab pays a creator fee on every trade of the coins your wallet launched. It collects in one SOL vault per wallet.</p>
+      <div class="row"><button class="btn" id="fee-check" type="button">Check my fees</button></div>
+      <div id="feelist"></div>
+      <div class="err" id="fee-err" role="alert"></div>
+      <div id="platform" hidden>
+        <h2 style="margin-top:26px;font-size:22px">Create your platform</h2>
+        <p class="note" style="margin:0 0 12px">PLATFORM_ID is not set, so launches use Raydium's own platform and you earn no platform fee. Creating a platform of your own is done once per network, with the wallet that should receive the platform fee.</p>
+        <div class="two">
+          <label>Platform fee % (0 to 2) <input id="pfee" inputmode="decimal" value="0.5"></label>
+          <label>Creator fee % (0 to 0.5) <input id="cfee" inputmode="decimal" value="0.5"></label>
+        </div>
+        <div class="row"><button class="btn" id="mkplat" type="button">Create platform</button></div>
+        <div id="platres"></div>
+      </div>
+      <ol class="log" id="feelog"></ol>
     </section>
 
     <section>

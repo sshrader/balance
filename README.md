@@ -69,4 +69,9 @@ An admin-only page that launches a coin on **Raydium LaunchLab** from your own P
 
 The browser code is bundled by `npm run build` (it also runs after `npm install`) into `dist/launch.js` and loaded only on `/admin`.
 
+On the page:
+- **After launch** opens the new coin on GMGN or Padre in a new tab (mainnet only; allow pop-ups). Your choice is remembered.
+- **Fees** shows your LaunchLab creator fees and claims them with one approval. When `PLATFORM_ID` is set it also shows the platform fees and claims them (only the platform's wallet can).
+- **Create your platform** appears while `PLATFORM_ID` is not set. Press it once per network, with the wallet that should earn the platform fee, then set `PLATFORM_ID` to the address it shows and redeploy.
+
 Status: **not yet run against a live network.** Test on devnet first: connect Phantom set to devnet, press "Get 1 devnet SOL", launch with a first buy of 0, and check the coin on Solana Explorer before switching `CLUSTER` to `mainnet`.
