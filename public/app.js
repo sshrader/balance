@@ -199,9 +199,44 @@ function renderPortfolio() {
   if (!S.wallets.length) { el.innerHTML = '<div class="fig muted">$0.00</div><div class="sub">Add a wallet to get started.</div>'; return; }
   if (!haveTotals() || !S.price) { el.innerHTML = SKEL; return; }
   const t = totals(scopeAddrs());
+  const c24 = change24();
   el.innerHTML = `<div class="fig">${usd(t.sol * S.price.usd + t.st)}</div>
+    ${c24 ? `<div class="sub"><span class="pill ${c24.d >= 0 ? "gain" : "loss"}">${c24.d >= 0 ? "+" : "-"}${usd(Math.abs(c24.d))} (${c24.d >= 0 ? "+" : "-"}${Math.abs(c24.p).toFixed(2)}%)</span> in 24 hours${c24.exact ? "" : ", at today's holdings"}</div>` : ""}
     <div class="sub">${fmtSol(t.sol)} SOL${t.st ? ` and ${usd(t.st)} in stablecoins` : ""}</div>
     ${t.failed ? `<div class="sub loss">${t.failed} wallet${t.failed > 1 ? "s" : ""} could not load. Retrying.</div>` : ""}`;
+}
+// Value now against value 24 hours ago. Uses your real balances then when the history is loaded.
+function change24() {
+  if (!S.price || S.price.change == null || !haveTotals()) return null;
+  const t = totals(scopeAddrs()), now = t.sol * S.price.usd + t.st;
+  const p0 = S.price.usd / (1 + S.price.change / 100);
+  const c = S.user ? getCombined() : null;
+  const b = c ? histAt(c, Date.now() / 1000 - 86400) : t;
+  const prev = b.sol * p0 + b.st;
+  if (!(prev > 0)) return null;
+  return { d: now - prev, p: (now / prev - 1) * 100, exact: !!c };
+}
+function renderMovers() {
+  const up = $("#mv-up"), dn = $("#mv-down"), flat = $("#mv-flat");
+  if (!haveTotals() || !S.price) {
+    const h = S.wallets.length ? SKEL : '<div class="empty"><p>Add a wallet to see how your holdings moved.</p></div>';
+    up.innerHTML = h; dn.innerHTML = S.wallets.length ? SKEL : ""; flat.textContent = ""; return;
+  }
+  const t = totals(scopeAddrs()), items = [], flats = [];
+  if (t.sol > 0 || !Object.keys(t.tokens).length) {
+    const val = t.sol * S.price.usd;
+    if (S.price.change == null) flats.push(`SOL ${usd(val)}`); else items.push({ sym: "SOL", name: "Solana", val, ch: S.price.change });
+  }
+  for (const [mint, amt] of Object.entries(t.tokens)) { const k = KNOWN[mint]; if (k && k[1] != null && amt > 0) flats.push(`${k[0]} ${usd(amt * k[1])}`); }
+  const row = x => { const d = x.val - x.val / (1 + x.ch / 100);
+    return `<div class="row hrow mv"><div class="who"><div class="nm">${esc(x.sym)}</div><div class="addr">${esc(x.name)} ${usd(x.val)}</div></div>
+    <div class="amt"><div class="usd ${chgCls(x.ch)}">${sgn(x.ch)}</div><div class="sol">${d >= 0 ? "+" : "-"}${usd(Math.abs(d))}</div></div></div>`; };
+  const gain = items.filter(x => x.ch >= 0.05).sort((a, b) => b.ch - a.ch), lose = items.filter(x => x.ch <= -0.05).sort((a, b) => a.ch - b.ch);
+  const none = txt => `<div class="sub" style="margin:8px 0">${txt}</div>`;
+  up.innerHTML = gain.map(row).join("") || none("Nothing is up right now.");
+  dn.innerHTML = lose.map(row).join("") || none("Nothing is down right now.");
+  items.filter(x => Math.abs(x.ch) < 0.05).forEach(x => flats.push(`${x.sym} ${usd(x.val)}`));
+  flat.textContent = flats.length ? "Flat or unpriced for 24 hours: " + flats.join(", ") + "." : "";
 }
 function renderPrice() {
   const el = $("#s-price"), p = S.price;
@@ -278,7 +313,7 @@ function renderActivity() {
       ${many ? `<span class="chip">${esc(label(s.wallet))}</span>` : ""}${s.err ? ' <span class="loss">Failed</span>' : ""}</div>
     <div class="muted" title="${s.blockTime ? esc(new Date(s.blockTime * 1000).toLocaleString()) : ""}">${s.blockTime ? ago(s.blockTime) : ""}</div></div>`).join("");
 }
-function renderLive() { renderPortfolio(); renderPrice(); renderMix(); renderWallets(); renderTokens(); }
+function renderLive() { renderPortfolio(); renderPrice(); renderMix(); renderMovers(); renderWallets(); renderTokens(); }
 function renderAll() { renderLive(); renderActivity(); }
 
 function renderScope() {
@@ -299,6 +334,23 @@ function renderAuth() {
 let tf = store.get("tf", "5m"); if (!TF[tf]) tf = "5m";
 let mode = store.get("mode", "price");           // "price" | "portfolio"
 let chart = null, series = null, area = null, raw = [], last = null;
+// Portfolio ranges: days back (ALL = since your first transaction), with the candle size picked to keep about 100 to 300 points.
+const RANGES = { "7D": 7, "30D": 30, "90D": 90, "1Y": 365, "ALL": 0 };
+let range = store.get("range", "30D"); if (!(range in RANGES)) range = "30D";
+let gran = TF[tf], loadedKey = "", reqKey = "";
+const rangeMode = () => mode === "portfolio" && !!S.user && S.wallets.length > 0;
+function rangeSpec() {
+  let days = RANGES[range];
+  if (range === "ALL") {
+    const c = getCombined(), f = c && c.points.length ? c.points[0].t : 0;
+    days = f ? Math.min(330, Math.max(7, Math.ceil((Date.now() / 1000 - f) / 86400) + 1)) : 330;
+  }
+  return { days, g: days <= 12 ? 3600 : days <= 75 ? 21600 : 86400 };
+}
+const candleKey = () => { if (!rangeMode()) return "t:" + TF[tf]; const s = rangeSpec(); return `r:${s.days}:${s.g}`; };
+// Before your first transaction the balance was zero, so the portfolio line starts there.
+function startT() { const c = getCombined(); return (c && !c.truncated && !c.init.sol && !c.init.st && c.points.length) ? c.points[0].t : 0; }
+const visibleRaw = () => { const s = portfolioOn() ? startT() : 0; return s ? raw.filter(c => c.time + gran > s) : raw; };
 
 const portfolioOn = () => mode === "portfolio" && !!S.user && S.wallets.length > 0 && haveTotals();
 function histAt(h, t) {
@@ -330,20 +382,30 @@ function tr(c) {
   if (!portfolioOn()) return c;
   const isLive = raw.length && c.time === raw[raw.length - 1].time;
   const comb = getCombined();
-  const b = (comb && !isLive) ? histAt(comb, c.time + TF[tf] - 1) : totals(scopeAddrs());
+  const b = (comb && !isLive) ? histAt(comb, c.time + gran - 1) : totals(scopeAddrs());
   return { time: c.time, open: c.open * b.sol + b.st, high: c.high * b.sol + b.st, low: c.low * b.sol + b.st, close: c.close * b.sol + b.st };
 }
 
+let tfsFor = "";
+function renderTfs() {
+  const tfs = $("#tfs"), rm = rangeMode(), want = rm ? "range" : "tf";
+  if (tfsFor !== want) {
+    tfsFor = want; tfs.innerHTML = "";
+    tfs.setAttribute("aria-label", rm ? "Time range" : "Candle size");
+    (rm ? Object.keys(RANGES) : Object.keys(TF)).forEach(k => {
+      const b = document.createElement("button"); b.type = "button"; b.textContent = k;
+      b.onclick = () => { if (rm) { range = k; store.set("range", k); } else { tf = k; store.set("tf", k); } renderTfs(); applyMode(); };
+      tfs.appendChild(b);
+    });
+  }
+  [...tfs.children].forEach(c => c.className = c.textContent === (rm ? range : tf) ? "on" : "");
+}
 function initChart() {
-  const tfs = $("#tfs"), modes = $("#modes");
-  Object.keys(TF).forEach(k => {
-    const b = document.createElement("button"); b.type = "button"; b.textContent = k; b.className = k === tf ? "on" : "";
-    b.onclick = () => { tf = k; store.set("tf", k); [...tfs.children].forEach(c => c.className = c.textContent === k ? "on" : ""); loadCandles(); };
-    tfs.appendChild(b);
-  });
+  const modes = $("#modes");
+  renderTfs();
   [["price", "SOL price"], ["portfolio", "My portfolio"]].forEach(([k, text]) => {
     const b = document.createElement("button"); b.type = "button"; b.textContent = text; b.dataset.m = k; b.className = k === mode ? "on" : "";
-    b.onclick = () => { mode = k; store.set("mode", k); applyMode(); ensureHistory(); };
+    b.onclick = () => { mode = k; store.set("mode", k); renderTfs(); applyMode(); ensureHistory(); };
     modes.appendChild(b);
   });
   if (!window.LightweightCharts) { $("#chart").innerHTML = '<span class="dn">Chart library failed to load. Reload the page.</span>'; return; }
@@ -372,6 +434,7 @@ function updateNote() {
   if (!S.user) { note.textContent = "Sign in to chart your portfolio over time. Your history is read once and saved to your account. Showing SOL price for now."; return; }
   if (!S.wallets.length) { note.textContent = "Add a wallet to chart your portfolio. Showing SOL price for now."; return; }
   if (!haveTotals()) { note.textContent = "Loading wallet balances…"; return; }
+  if (rangeMode() && candleKey() !== loadedKey && getCombined()) { note.textContent = "Loading prices for this range…"; return; }
   const addrs = scopeAddrs();
   if (histFailed()) { note.textContent = "Could not rebuild history (" + S.histErr[addrs.find(a => S.histErr[a])] + "). Showing today's holdings over time."; return; }
   const c = getCombined();
@@ -382,9 +445,12 @@ function updateNote() {
 function applyMode() {
   [...$("#modes").children].forEach(c => c.className = c.dataset.m === mode ? "on" : "");
   $("#c-title").textContent = portfolioOn() ? (scopeAddrs().length > 1 ? "Portfolio value across all wallets" : "Portfolio value") : "SOL price";
-  updateNote();
+  renderTfs(); updateNote(); renderPortfolio(); renderMovers();
+  if (series && candleKey() !== loadedKey) { // a different range or candle size is needed
+    series.setData([]); area.setData([]); loadCandles(); paintChartHeader(); return;
+  }
   if (series && raw.length) {
-    const rows = waitingHist() ? [] : raw.map(tr), line = portfolioOn();
+    const rows = waitingHist() ? [] : visibleRaw().map(tr), line = portfolioOn();
     series.setData(line ? [] : rows);
     area.setData(line ? rows.map(r => ({ time: r.time, value: r.close })) : []);
     chart.timeScale().fitContent();
@@ -404,25 +470,40 @@ function fillGaps(arr, g) {
   }
   return out;
 }
+// Coinbase returns at most 300 candles a request, so long ranges are fetched in pages.
+async function fetchCandles(g, days) {
+  const base = `https://api.exchange.coinbase.com/products/SOL-USD/candles?granularity=${g}`;
+  const get = async url => { const r = await fetch(url); if (!r.ok) throw new Error("Coinbase " + r.status); return r.json(); };
+  if (!days) return get(base);
+  const now = Math.floor(Date.now() / 1000), step = 300 * g, seen = new Map();
+  for (let s = Math.floor((now - days * 86400) / g) * g; s < now; s += step) {
+    const e = Math.min(now, s + step - g);
+    (await get(`${base}&start=${new Date(s * 1000).toISOString()}&end=${new Date(e * 1000).toISOString()}`)).forEach(c => seen.set(c[0], c));
+  }
+  return [...seen.values()];
+}
 async function loadCandles() {
   if (!series) return;
+  const key = candleKey();
+  if (key === reqKey) return;
+  reqKey = key;
+  const spec = rangeMode() ? rangeSpec() : null, g = spec ? spec.g : TF[tf];
   try {
-    const r = await fetch(`https://api.exchange.coinbase.com/products/SOL-USD/candles?granularity=${TF[tf]}`);
-    if (!r.ok) throw new Error("Coinbase " + r.status);
-    const rows = await r.json();
-    raw = fillGaps(rows.map(c => ({ time: c[0], low: c[1], high: c[2], open: c[3], close: c[4] })).sort((a, b) => a.time - b.time), TF[tf]);
-    last = raw[raw.length - 1];
+    const rows = await fetchCandles(g, spec && spec.days);
+    if (reqKey !== key) return; // a newer request replaced this one
+    raw = fillGaps(rows.map(c => ({ time: c[0], low: c[1], high: c[2], open: c[3], close: c[4] })).sort((a, b) => a.time - b.time), g);
+    last = raw[raw.length - 1]; gran = g; loadedKey = key;
     applyMode();
-  } catch (e) { $("#c-note").textContent = "Could not load candles: " + e.message; }
+  } catch (e) { if (reqKey === key) reqKey = ""; $("#c-note").textContent = "Could not load candles: " + e.message; }
 }
 function paintChartHeader() {
   if (!last || !raw.length) return;
   if (waitingHist()) { $("#c-price").textContent = "…"; $("#c-delta").textContent = ""; return; }
-  const cur = tr(last).close, first = tr(raw[0]).open;
+  const vr = visibleRaw(), cur = tr(last).close, first = tr(vr[0] || raw[0]).open;
   $("#c-price").textContent = usd(cur);
   const d = cur - first, p = d / first * 100, el = $("#c-delta");
   el.className = "hero-delta " + (d >= 0 ? "gain" : "loss");
-  el.textContent = `${d >= 0 ? "Up" : "Down"} ${usd(Math.abs(d))} (${Math.abs(p).toFixed(2)}%) over this range`;
+  el.textContent = `${d >= 0 ? "Up" : "Down"} ${usd(Math.abs(d))}${first > 0 ? ` (${Math.abs(p).toFixed(2)}%)` : ""} over this range`;
 }
 async function tick() {
   if (document.hidden) return;
@@ -433,7 +514,7 @@ async function tick() {
     S.price = { usd: p, change: S.price ? S.price.change : null, source: "Coinbase live" };
     renderLive(); renderTicker();
     if (series && last) {
-      const g = TF[tf], bucket = Math.floor(Date.now() / 1000 / g) * g;
+      const g = gran, bucket = Math.floor(Date.now() / 1000 / g) * g;
       if (bucket === last.time) { last = { ...last, high: Math.max(last.high, p), low: Math.min(last.low, p), close: p }; raw[raw.length - 1] = last; }
       else {
         for (let t = last.time + g; t < bucket; t += g) { const f = { time: t, open: last.close, high: last.close, low: last.close, close: last.close }; raw.push(f); last = f; if (!waitingHist()) plot(tr(f)); }
@@ -634,7 +715,16 @@ async function loadNews() {
 }
 function coin(sym) { return S.market?.coins.find(c => c.symbol === sym); }
 
+function renderDom() {
+  const el = $("#dstrip"), d = S.market && S.market.dominance;
+  if (!d) { el.innerHTML = ""; return; }
+  const pill = c => `<span class="${chgCls(c)}">${sgn(c)}</span>`;
+  const px = (n, o) => `<span class="di"><span class="k2">${n}</span><b>${fmtPrice(o.price)}</b>${pill(o.change)}</span>`;
+  const cap = (n, o) => `<span class="di"><span class="k2">${n}</span><b>${fmtBig(o.cap)}</b>${pill(o.change)}</span>`;
+  el.innerHTML = px("BTC", d.btc) + px("ETH", d.eth) + cap("Total 2", d.total2) + cap("Total 3", d.total3) + cap("Others", d.others);
+}
 function renderTicker() {
+  renderDom();
   const el = $("#ticker"), m = S.market;
   if (!m) { el.innerHTML = `<div class="tk-row"><span class="muted">${S.marketErr ? "Market data unavailable right now." : "Loading market data…"}</span></div>`; return; }
   const g = m.global, pill = c => `<span class="${chgCls(c)}">${sgn(c)}</span>`;

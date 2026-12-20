@@ -145,6 +145,10 @@ dialog .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
 footer{margin:48px 0 40px;font-size:12.5px;color:var(--muted)}
 
 /* ticker */
+.dstrip{display:flex;flex-wrap:wrap;gap:6px 30px;margin:20px 0 2px;font-size:14px;min-height:22px}
+.dstrip .di{display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap}
+.dstrip .k2{color:var(--muted);font-size:13px}
+.dstrip b{font-weight:600;font-variant-numeric:tabular-nums}
 .ticker{border-bottom:1px solid var(--line);background:var(--bg);overflow-x:auto;scrollbar-width:none}
 .ticker::-webkit-scrollbar{display:none}
 .tk-row{display:flex;gap:30px;padding:9px 20px;max-width:1320px;margin:0 auto;white-space:nowrap;font-size:13px}

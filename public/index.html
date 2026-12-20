@@ -31,6 +31,7 @@
   <a href="#news" id="nav-news"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h13a2 2 0 0 1 2 2v12H6a2 2 0 0 1-2-2z"/><path d="M8 9h7M8 13h7M8 17h4"/></svg>News</a>
 </nav>
 <main>
+  <div class="dstrip" id="dstrip" aria-label="Market snapshot"></div>
   <div id="status" role="status"></div>
   <div id="view-portfolio">
 
@@ -55,6 +56,15 @@
     <div><div class="k">SOL price</div><div id="s-price"></div></div>
     <div><div class="k">What it's made of</div><div id="s-mix"></div></div>
   </div>
+
+  <section class="rule" id="w-movers">
+    <div class="sec-head"><h2>Movers</h2><span class="muted">Your holdings, last 24 hours</span></div>
+    <div class="cols" style="padding-top:2px">
+      <section><div class="sub" style="margin:0 0 4px">Up</div><div id="mv-up"></div></section>
+      <section><div class="sub" style="margin:0 0 4px">Down</div><div id="mv-down"></div></section>
+    </div>
+    <p class="muted" id="mv-flat" style="font-size:12.5px;margin:10px 0 0"></p>
+  </section>
 
   <section class="rule" id="w-wallets">
     <div class="sec-head">

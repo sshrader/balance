@@ -111,7 +111,25 @@ function makeMarket(cgKey) {
       getJson("https://api.alternative.me/fng/?limit=2").catch(() => null),
     ]);
     const d = g.data, f = fng && fng.data;
+    // TOTAL2 (market without BTC), TOTAL3 (without BTC and ETH), OTHERS (without the top 10), with 24h changes
+    const dominance = (() => {
+      try {
+        const cap = (c) => c.market_cap, prev = (c) => c.market_cap - (c.market_cap_change_24h || 0);
+        const chg = (c) => c.price_change_percentage_24h_in_currency ?? c.price_change_percentage_24h ?? 0;
+        const btc = list.find((c) => c.id === "bitcoin"), eth = list.find((c) => c.id === "ethereum");
+        const total = d.total_market_cap.usd, totalPrev = total / (1 + (d.market_cap_change_percentage_24h_usd || 0) / 100);
+        const piece = (v, p) => ({ cap: v, change: p > 0 ? (v / p - 1) * 100 : 0 });
+        const top10 = list.slice(0, 10), sum = (arr, fn) => arr.reduce((a, c) => a + fn(c), 0);
+        return {
+          btc: { price: btc.current_price, change: chg(btc) }, eth: { price: eth.current_price, change: chg(eth) },
+          total2: piece(total - cap(btc), totalPrev - prev(btc)),
+          total3: piece(total - cap(btc) - cap(eth), totalPrev - prev(btc) - prev(eth)),
+          others: piece(total - sum(top10, cap), totalPrev - sum(top10, prev)),
+        };
+      } catch { return null; }
+    })();
     return {
+      dominance,
       global: {
         marketCap: d.total_market_cap.usd, change24h: d.market_cap_change_percentage_24h_usd,
         btcDom: d.market_cap_percentage.btc, ethDom: d.market_cap_percentage.eth, coins: d.active_cryptocurrencies,
@@ -465,4 +483,4 @@ if (require.main === module) {
   }).catch((e) => { console.error("Database setup failed:", e.message); process.exit(1); });
 }
 
-module.exports = { createApp, initDb, parseRss };
+module.exports = { createApp, initDb, parseRss, makeMarket };
