@@ -94,7 +94,7 @@ function cached(ttlMs, fn) {
   };
 }
 async function getJson(url, headers = {}) {
-  const r = await fetch(url, { headers: { Accept: "application/json", "User-Agent": "balance-dashboard", ...headers }, signal: AbortSignal.timeout(10_000) });
+  const r = await fetch(url, { headers: { Accept: "application/json", "User-Agent": "my-bag", ...headers }, signal: AbortSignal.timeout(10_000) });
   if (!r.ok) throw new Error(`${new URL(url).host} ${r.status}`);
   return r.json();
 }
@@ -147,7 +147,7 @@ function parseRss(xml, source) {
 function makeNews() {
   return cached(300_000, async () => {
     const res = await Promise.allSettled(FEEDS.map(async ([name, url]) => {
-      const r = await fetch(url, { headers: { "User-Agent": "balance-dashboard" }, signal: AbortSignal.timeout(10_000) });
+      const r = await fetch(url, { headers: { "User-Agent": "my-bag" }, signal: AbortSignal.timeout(10_000) });
       if (!r.ok) throw new Error(name + " " + r.status);
       return parseRss(await r.text(), name);
     }));

@@ -1,4 +1,4 @@
-# Balance
+# My Bag
 
 Multi-wallet Solana portfolio dashboard.
 
