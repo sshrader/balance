@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const path = require("path");
 const { promisify } = require("util");
 const { Pool } = require("pg");
+const { mountAdmin, initAdminDb } = require("./launchpad/admin");
 
 const scrypt = promisify(crypto.scrypt);
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -218,6 +219,8 @@ function createApp({ pool, secret, rpcUrl, getMarket = makeMarket(process.env.CO
       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     next();
   });
+  // Admin launcher: its own token check and body limits, so it sits before the general parser.
+  mountAdmin(app, { pool, express, wrap: (fn) => (req, res, next) => fn(req, res).catch((e) => { console.error(e); res.status(500).json({ error: "Server error." }); }), limit, mainnetRpcUrl: rpcUrl });
   app.use("/api", express.json({ limit: "100kb" }));
   app.use("/api", (req, res, next) => {
     // Cookies are SameSite=Lax; also require JSON on writes so a cross-site form post cannot change anything.
@@ -468,6 +471,7 @@ async function initDb(pool) {
   await pool.query(`CREATE TABLE IF NOT EXISTS hist_state(
     address TEXT PRIMARY KEY,
     completed_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  await initAdminDb(pool);
 }
 
 if (require.main === module) {

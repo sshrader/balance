@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex,nofollow">
+<title>Launcher · My Bag</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<style>
+  .adm{max-width:760px;margin:0 auto;padding:30px 20px 80px}
+  .adm h1{font:400 40px/1.1 var(--display);margin:6px 0 4px}
+  .adm .lede{color:var(--muted);margin:0 0 26px}
+  .adm section{border-top:1px solid var(--line);padding:22px 0}
+  .adm h2{font:400 26px/1.2 var(--display);margin:0 0 12px}
+  .adm label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted);margin-bottom:14px}
+  .adm input,.adm textarea{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:14px;width:100%;color:var(--text)}
+  .adm textarea{resize:vertical;min-height:70px}
+  .adm .two{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
+  .adm .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  .net{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12.5px;font-weight:600;background:color-mix(in srgb,var(--gain) 16%,transparent);color:var(--gain)}
+  .net.main{background:color-mix(in srgb,var(--loss) 16%,transparent);color:var(--loss)}
+  .adm .note{font-size:13px;color:var(--muted);margin:8px 0 0}
+  .adm .err{color:var(--loss);font-size:13.5px;margin-top:8px;min-height:1em}
+  .adm .warn{border:1px solid var(--loss);border-radius:10px;padding:10px 14px;font-size:13.5px;margin-bottom:16px}
+  .adm .pic{display:flex;gap:14px;align-items:center}
+  .adm .pic img{width:72px;height:72px;border-radius:14px;object-fit:cover;background:var(--raise);border:1px solid var(--line)}
+  .adm .pic input{border:0;padding:0;background:none}
+  .adm .log{list-style:none;margin:14px 0 0;padding:0;font-size:13.5px}
+  .adm .log li{padding:7px 0;border-bottom:1px solid var(--line);display:grid;grid-template-columns:22px 1fr;gap:8px}
+  .adm .log .ok{color:var(--gain)} .adm .log .err2{color:var(--loss)} .adm .log .warn2{color:#e0914b} .adm .log .run{color:var(--muted)}
+  .adm .log small{display:block;color:var(--muted);word-break:break-word}
+  .adm .coin{display:grid;grid-template-columns:44px 1fr auto;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}
+  .adm .coin img{width:44px;height:44px;border-radius:10px;object-fit:cover;background:var(--raise)}
+  .adm .coin .mint{font:12.5px var(--mono);color:var(--muted);word-break:break-all}
+  .adm .coin .links{display:flex;gap:12px;font-size:13px;margin-top:2px}
+  .adm [hidden]{display:none!important}
+  @media (max-width:560px){.adm .two{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="/" style="text-decoration:none;color:inherit">My Bag</a>
+  <div class="spacer"></div>
+  <span id="net" class="net" hidden></span>
+</div></header>
+
+<main class="adm">
+  <h1>Coin launcher</h1>
+  <p class="lede">Launch a coin on Raydium LaunchLab from your own wallet. Your wallet approves every transaction. This server never sees a key.</p>
+
+  <section id="s-token">
+    <h2>Sign in</h2>
+    <label>Admin token <input type="password" id="tok" autocomplete="off" spellcheck="false" placeholder="The ADMIN_TOKEN set on the server"></label>
+    <div class="row"><button class="btn" id="tok-go" type="button">Open launcher</button></div>
+    <div class="err" id="tok-err" role="alert"></div>
+  </section>
+
+  <div id="app" hidden>
+    <div class="warn" id="mainwarn" hidden><b>Mainnet.</b> Launches here spend real SOL and cannot be undone.</div>
+
+    <section>
+      <h2>Wallet</h2>
+      <div class="row">
+        <button class="btn" id="connect" type="button">Connect Phantom</button>
+        <span id="wal" class="note" style="margin:0"></span>
+        <button class="btn quiet" id="faucet" type="button" hidden>Get 1 devnet SOL</button>
+      </div>
+      <p class="note" id="platnote"></p>
+    </section>
+
+    <section>
+      <h2>New coin</h2>
+      <div class="two">
+        <label>Name <input id="f-name" maxlength="32" autocomplete="off"></label>
+        <label>Ticker <input id="f-sym" maxlength="10" autocomplete="off" placeholder="PEPE"></label>
+      </div>
+      <label>Description <textarea id="f-desc" maxlength="500"></textarea></label>
+      <label>Image
+        <span class="pic"><img id="f-prev" alt="" hidden><input type="file" id="f-img" accept="image/png,image/jpeg,image/webp,image/gif"></span>
+      </label>
+      <div class="two">
+        <label>First buy in SOL (0 for none) <input id="f-buy" inputmode="decimal" value="0"></label>
+        <label>Twitter or X (optional) <input id="f-tw" autocomplete="off" placeholder="@yourcoin"></label>
+      </div>
+      <label>Website (optional) <input id="f-web" autocomplete="off" placeholder="https://"></label>
+      <div class="row"><button class="btn" id="go" type="button">Launch coin</button></div>
+      <div class="err" id="go-err" role="alert"></div>
+      <ol class="log" id="log"></ol>
+    </section>
+
+    <section>
+      <h2>Launched here</h2>
+      <div id="list"><p class="note">Nothing yet.</p></div>
+    </section>
+  </div>
+</main>
+<script src="/admin/launch.js"></script>
+<script src="/admin/admin.js"></script>
+</body>
+</html>
