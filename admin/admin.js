@@ -201,8 +201,9 @@
       var jobs = [L.creatorFees(cfg.cluster, cfg.program, pubkey).then(function (n) {
         feeRow("Creator fees for " + short(pubkey) + ": " + n.toFixed(6) + " SOL", "Claim creator fees", n > 0, function (s) { return L.claimCreatorFees(me, s); });
       })];
-      if (cfg.ownPlatform) jobs.push(L.platformFees(cfg.cluster, cfg.program, cfg.platformId).then(function (n) {
-        feeRow("Platform fees: " + n.toFixed(6) + " SOL. Only the platform's wallet can claim them.", "Claim platform fees", n > 0, function (s) { return L.claimPlatformFees(Object.assign({ platformId: cfg.platformId }, me), s); });
+      if (cfg.ownPlatform) jobs.push(Promise.all([L.platformFees(cfg.cluster, cfg.program, cfg.platformId), L.platformClaimWallet(cfg.cluster, cfg.program, cfg.platformId)]).then(function (r) {
+        var n = r[0], owner = r[1], mine = owner === pubkey;
+        feeRow("Platform fees: " + n.toFixed(6) + " SOL." + (mine ? "" : " Only " + owner + " can claim them. Switch Phantom to that account."), "Claim platform fees", n > 0 && mine, function (s) { return L.claimPlatformFees(Object.assign({ platformId: cfg.platformId }, me), s); });
       }));
       return Promise.all(jobs);
     }).catch(function (e) { err.textContent = e.message || String(e); });

@@ -146,6 +146,13 @@ export async function creatorFees(cluster, programId, address) {
   const v = await liveVault(conn, vaultPair.creator(new PublicKey(programId), new PublicKey(address), NATIVE_MINT));
   return vaultBalance(conn, v.key);
 }
+// The one wallet that may claim a platform's fees: the wallet that created the platform.
+export async function platformClaimWallet(cluster, programId, platformId) {
+  const { conn } = await open(cluster);
+  const info = await conn.getAccountInfo(new PublicKey(platformId));
+  if (!info || !info.owner.equals(new PublicKey(programId))) throw new Error('The platform account was not found on this network. Check PLATFORM_ID.');
+  return PlatformConfig.decode(info.data).platformClaimFeeWallet.toBase58();
+}
 export async function platformFees(cluster, programId, platformId) {
   const { conn } = await open(cluster);
   const v = await liveVault(conn, vaultPair.platform(new PublicKey(programId), new PublicKey(platformId), NATIVE_MINT));
@@ -176,6 +183,8 @@ export async function claimCreatorFees({ cluster, programId, wallet, user }, ste
 export async function claimPlatformFees({ cluster, programId, platformId, wallet, user }, step) {
   const { cfg, conn } = await open(cluster);
   const userKey = new PublicKey(user);
+  const owner = await platformClaimWallet(cluster, programId, platformId);
+  if (owner !== user) throw new Error('Platform fees can only be claimed by ' + owner + ', the wallet that created the platform. Switch Phantom to that account and try again.');
   const raydium = await loadRaydium(cfg, conn, userKey);
   const program = new PublicKey(programId), pair = vaultPair.platform(program, new PublicKey(platformId), NATIVE_MINT);
   const { transaction } = await raydium.launchpad.claimVaultPlatformFee({ programId: program, platformId: new PublicKey(platformId), mintB: NATIVE_MINT, txVersion: TxVersion.LEGACY });
