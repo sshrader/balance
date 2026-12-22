@@ -332,13 +332,14 @@ function renderAuth() {
 
 /* ---------- live candlestick chart ---------- */
 let tf = store.get("tf", "5m"); if (!TF[tf]) tf = "5m";
-let mode = store.get("mode", "price");           // "price" | "portfolio"
+let mode = store.get("mode", "price");           // "price" | "portfolio" (USD value) | "sol" (SOL balance)
+const isPort = () => mode === "portfolio" || mode === "sol";
 let chart = null, series = null, area = null, raw = [], last = null;
 // Portfolio ranges: days back (ALL = since your first transaction), with the candle size picked to keep about 100 to 300 points.
 const RANGES = { "7D": 7, "30D": 30, "90D": 90, "1Y": 365, "ALL": 0 };
 let range = store.get("range", "30D"); if (!(range in RANGES)) range = "30D";
 let gran = TF[tf], loadedKey = "", reqKey = "";
-const rangeMode = () => mode === "portfolio" && !!S.user && S.wallets.length > 0;
+const rangeMode = () => isPort() && !!S.user && S.wallets.length > 0;
 function rangeSpec() {
   let days = RANGES[range];
   if (range === "ALL") {
@@ -352,7 +353,7 @@ const candleKey = () => { if (!rangeMode()) return "t:" + TF[tf]; const s = rang
 function startT() { const c = getCombined(); return (c && !c.truncated && !c.init.sol && !c.init.st && c.points.length) ? c.points[0].t : 0; }
 const visibleRaw = () => { const s = portfolioOn() ? startT() : 0; return s ? raw.filter(c => c.time + gran > s) : raw; };
 
-const portfolioOn = () => mode === "portfolio" && !!S.user && S.wallets.length > 0 && haveTotals();
+const portfolioOn = () => isPort() && !!S.user && S.wallets.length > 0 && haveTotals();
 function histAt(h, t) {
   const pts = h.points; let lo = 0, hi = pts.length - 1, r = -1;
   while (lo <= hi) { const m = (lo + hi) >> 1; if (pts[m].t <= t) { r = m; lo = m + 1; } else hi = m - 1; }
@@ -383,6 +384,7 @@ function tr(c) {
   const isLive = raw.length && c.time === raw[raw.length - 1].time;
   const comb = getCombined();
   const b = (comb && !isLive) ? histAt(comb, c.time + gran - 1) : totals(scopeAddrs());
+  if (mode === "sol") return { time: c.time, open: b.sol, high: b.sol, low: b.sol, close: b.sol }; // units of SOL held, whatever the price did
   return { time: c.time, open: c.open * b.sol + b.st, high: c.high * b.sol + b.st, low: c.low * b.sol + b.st, close: c.close * b.sol + b.st };
 }
 
@@ -403,7 +405,7 @@ function renderTfs() {
 function initChart() {
   const modes = $("#modes");
   renderTfs();
-  [["price", "SOL price"], ["portfolio", "My portfolio"]].forEach(([k, text]) => {
+  [["price", "SOL price"], ["portfolio", "Portfolio in USD"], ["sol", "SOL balance"]].forEach(([k, text]) => {
     const b = document.createElement("button"); b.type = "button"; b.textContent = text; b.dataset.m = k; b.className = k === mode ? "on" : "";
     b.onclick = () => { mode = k; store.set("mode", k); renderTfs(); applyMode(); ensureHistory(); };
     modes.appendChild(b);
@@ -430,7 +432,7 @@ function plot(c) { if (portfolioOn()) area.update({ time: c.time, value: c.close
 
 function updateNote() {
   const note = $("#c-note");
-  if (mode !== "portfolio") { note.textContent = "Price ticks every 10 seconds. Candles from Coinbase."; return; }
+  if (!isPort()) { note.textContent = "Price ticks every 10 seconds. Candles from Coinbase."; return; }
   if (!S.user) { note.textContent = "Sign in to chart your portfolio over time. Your history is read once and saved to your account. Showing SOL price for now."; return; }
   if (!S.wallets.length) { note.textContent = "Add a wallet to chart your portfolio. Showing SOL price for now."; return; }
   if (!haveTotals()) { note.textContent = "Loading wallet balances…"; return; }
@@ -440,11 +442,13 @@ function updateNote() {
   const c = getCombined();
   if (!c) { note.textContent = S.histProgress || "Rebuilding your balance history from your transactions…"; return; }
   const first = c.points.length ? ` (earliest ${new Date(c.points[0].t * 1000).toLocaleDateString()})` : "";
+  if (mode === "sol") { note.textContent = `How much SOL you hold${addrs.length > 1 ? " across " + addrs.length + " wallets" : ""}, rebuilt from ${c.count} transactions${first}${c.truncated ? " (older history cut off)" : ""}. Native and wrapped SOL count; stablecoins, staked SOL and other tokens do not. Price moves do not change this line, only deposits, withdrawals, swaps and fees.`; return; }
   note.textContent = `Your actual SOL, USDC and USDT balances${addrs.length > 1 ? " across " + addrs.length + " wallets" : ""}, rebuilt from ${c.count} transactions${first} and valued at each past SOL price${c.truncated ? " (older history cut off)" : ""}. Wrapped SOL counts as SOL. Staked SOL and other tokens are not included, so swapping into them shows as a drop. Ticks every 10 seconds.`;
 }
 function applyMode() {
   [...$("#modes").children].forEach(c => c.className = c.dataset.m === mode ? "on" : "");
-  $("#c-title").textContent = portfolioOn() ? (scopeAddrs().length > 1 ? "Portfolio value across all wallets" : "Portfolio value") : "SOL price";
+  $("#c-title").textContent = portfolioOn() ? (mode === "sol" ? (scopeAddrs().length > 1 ? "SOL balance across all wallets" : "SOL balance") : scopeAddrs().length > 1 ? "Portfolio value across all wallets" : "Portfolio value") : "SOL price";
+  if (area) [area, series].forEach(x => x.applyOptions({ priceFormat: portfolioOn() && mode === "sol" ? { type: "custom", minMove: 0.0001, formatter: v => v.toLocaleString("en-US", { maximumFractionDigits: v >= 100 ? 2 : 4 }) + " SOL" } : { type: "price", precision: 2, minMove: 0.01 } }));
   renderTfs(); updateNote(); renderPortfolio(); renderMovers();
   if (series && candleKey() !== loadedKey) { // a different range or candle size is needed
     series.setData([]); area.setData([]); loadCandles(); paintChartHeader(); return;
@@ -500,10 +504,11 @@ function paintChartHeader() {
   if (!last || !raw.length) return;
   if (waitingHist()) { $("#c-price").textContent = "…"; $("#c-delta").textContent = ""; return; }
   const vr = visibleRaw(), cur = tr(last).close, first = tr(vr[0] || raw[0]).open;
-  $("#c-price").textContent = usd(cur);
+  const sol = portfolioOn() && mode === "sol", fmt = sol ? (n => fmtSol(n) + " SOL") : usd;
+  $("#c-price").textContent = fmt(cur);
   const d = cur - first, p = d / first * 100, el = $("#c-delta");
   el.className = "hero-delta " + (d >= 0 ? "gain" : "loss");
-  el.textContent = `${d >= 0 ? "Up" : "Down"} ${usd(Math.abs(d))}${first > 0 ? ` (${Math.abs(p).toFixed(2)}%)` : ""} over this range`;
+  el.textContent = `${d >= 0 ? "Up" : "Down"} ${fmt(Math.abs(d))}${first > 0 ? ` (${Math.abs(p).toFixed(2)}%)` : ""} over this range` + (sol && S.price ? `. Worth ${usd(cur * S.price.usd)} now` : "");
 }
 async function tick() {
   if (document.hidden) return;
@@ -537,14 +542,14 @@ async function buildHistory(addr, n, total) {
         S.histTime[addr] = Date.now(); delete S.histErr[addr]; return;
       }
       S.histProgress = r.total ? `Reading your transactions for the first time, ${tag}${r.done} of ${r.total}. This happens once per wallet, then it loads instantly.` : `Starting on your transaction history, ${tag}this happens once per wallet…`;
-      if (mode === "portfolio") updateNote();
+      if (isPort()) updateNote();
       await sleep(2000);
     }
     throw new Error("timed out");
   } catch (e) { S.histErr[addr] = e.message; }
 }
 async function ensureHistory() {
-  if (S.histBusy || mode !== "portfolio" || !S.user) return;
+  if (S.histBusy || !isPort() || !S.user) return;
   S.histBusy = true;
   try {
     const addrs = scopeAddrs();
@@ -555,7 +560,7 @@ async function ensureHistory() {
       applyMode();
     }
   } finally { S.histBusy = false; }
-  if (mode === "portfolio" && scopeAddrs().some(a => !S.hist[a] && !S.histErr[a])) ensureHistory();
+  if (isPort() && scopeAddrs().some(a => !S.hist[a] && !S.histErr[a])) ensureHistory();
 }
 
 /* ---------- Phantom, import, account UI ---------- */
