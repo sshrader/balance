@@ -205,6 +205,25 @@ function renderPortfolio() {
     <div class="sub">${fmtSol(t.sol)} SOL${t.st ? ` and ${usd(t.st)} in stablecoins` : ""}</div>
     ${t.failed ? `<div class="sub loss">${t.failed} wallet${t.failed > 1 ? "s" : ""} could not load. Retrying.</div>` : ""}`;
 }
+// How much SOL you hold now against 24 hours, 7 days and 30 days ago, from your real balance history.
+function renderSolBalance() {
+  const el = $("#s-sol");
+  if (!S.wallets.length) { el.innerHTML = '<div class="fig muted">0<span class="unit">SOL</span></div><div class="sub">Add a wallet to get started.</div>'; return; }
+  if (!haveTotals()) { el.innerHTML = SKEL; return; }
+  const t = totals(scopeAddrs()), c = S.user ? getCombined() : null, now = Date.now() / 1000;
+  const fmt = (d, p) => { const a = Math.abs(d); return a < 0.00005 ? "no change" : `${d > 0 ? "+" : "-"}${fmtSol(a)} SOL${p != null ? ` (${d > 0 ? "+" : "-"}${Math.abs(p).toFixed(2)}%)` : ""}`; };
+  const diff = secs => { const prev = histAt(c, now - secs).sol, d = t.sol - prev; return { d, p: prev > 0 ? d / prev * 100 : null }; };
+  let body;
+  if (c) {
+    const d1 = diff(86400), d7 = diff(7 * 86400), d30 = diff(30 * 86400), cls = x => Math.abs(x.d) < 0.00005 ? "muted" : x.d > 0 ? "gain" : "loss";
+    body = `<div class="sub"><span class="pill ${cls(d1) === "muted" ? "" : cls(d1)}">${fmt(d1.d, d1.p)}</span> in 24 hours</div>
+      <div class="sub">7 days <span class="${cls(d7)}">${fmt(d7.d)}</span></div>
+      <div class="sub">30 days <span class="${cls(d30)}">${fmt(d30.d)}</span></div>`;
+  } else if (!S.user) body = '<div class="sub">Sign in to see how it changes over time.</div>';
+  else if (histFailed()) body = '<div class="sub">History unavailable right now.</div>';
+  else body = '<div class="sub">Reading your history…</div>';
+  el.innerHTML = `<div class="fig">${fmtSol(t.sol)}<span class="unit">SOL</span></div>${body}`;
+}
 // Value now against value 24 hours ago. Uses your real balances then when the history is loaded.
 function change24() {
   if (!S.price || S.price.change == null || !haveTotals()) return null;
@@ -313,7 +332,7 @@ function renderActivity() {
       ${many ? `<span class="chip">${esc(label(s.wallet))}</span>` : ""}${s.err ? ' <span class="loss">Failed</span>' : ""}</div>
     <div class="muted" title="${s.blockTime ? esc(new Date(s.blockTime * 1000).toLocaleString()) : ""}">${s.blockTime ? ago(s.blockTime) : ""}</div></div>`).join("");
 }
-function renderLive() { renderPortfolio(); renderPrice(); renderMix(); renderMovers(); renderWallets(); renderTokens(); }
+function renderLive() { renderPortfolio(); renderSolBalance(); renderPrice(); renderMix(); renderMovers(); renderWallets(); renderTokens(); }
 function renderAll() { renderLive(); renderActivity(); }
 
 function renderScope() {
@@ -449,7 +468,7 @@ function applyMode() {
   [...$("#modes").children].forEach(c => c.className = c.dataset.m === mode ? "on" : "");
   $("#c-title").textContent = portfolioOn() ? (mode === "sol" ? (scopeAddrs().length > 1 ? "SOL balance across all wallets" : "SOL balance") : scopeAddrs().length > 1 ? "Portfolio value across all wallets" : "Portfolio value") : "SOL price";
   if (area) [area, series].forEach(x => x.applyOptions({ priceFormat: portfolioOn() && mode === "sol" ? { type: "custom", minMove: 0.0001, formatter: v => v.toLocaleString("en-US", { maximumFractionDigits: v >= 100 ? 2 : 4 }) + " SOL" } : { type: "price", precision: 2, minMove: 0.01 } }));
-  renderTfs(); updateNote(); renderPortfolio(); renderMovers();
+  renderTfs(); updateNote(); renderPortfolio(); renderSolBalance(); renderMovers();
   if (series && candleKey() !== loadedKey) { // a different range or candle size is needed
     series.setData([]); area.setData([]); loadCandles(); paintChartHeader(); return;
   }
